@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta, timezone
+
+import pytest
+from app.core.clock import FixedClock
+from app.core.db import UnitOfWork
+from app.core.models import AuditLog, PendingAction, User
+from app.core.repositories import AuditRepository, SettingsRepository, UserRepository
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError, StatementError
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+
+
+async def test_sqlite_pragmas(engine: AsyncEngine) -> None:
+    async with engine.connect() as conn:
+        assert (await conn.execute(text("PRAGMA journal_mode"))).scalar() == "wal"
+        assert (await conn.execute(text("PRAGMA foreign_keys"))).scalar() == 1
+        assert (await conn.execute(text("PRAGMA busy_timeout"))).scalar() == 5000
+        assert (await conn.execute(text("PRAGMA synchronous"))).scalar() == 1  # NORMAL
+
+
+async def test_utc_datetime_roundtrip_and_naive_rejected(
+    session_factory: async_sessionmaker[AsyncSession], clock: FixedClock
+) -> None:
+    tashkent = timezone(timedelta(hours=5))
+    async with UnitOfWork(session_factory) as uow:
+        uow.session.add(
+            User(
+                telegram_user_id=1,
+                tz="Asia/Tashkent",
+                locale="uz",
+                created_at=datetime(2026, 1, 1, 5, 0, tzinfo=tashkent),
+            )
+        )
+    async with UnitOfWork(session_factory) as uow:
+        u = (await uow.session.execute(text("select 1"))).scalar()
+        assert u == 1
+        user = await UserRepository(uow.session, clock).get_by_telegram_id(1)
+        assert user is not None
+        assert user.created_at == datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
+        assert user.created_at.tzinfo is not None
+    with pytest.raises(StatementError, match="naive"):
+        async with UnitOfWork(session_factory) as uow:
+            uow.session.add(
+                User(telegram_user_id=2, tz="x", locale="uz", created_at=datetime(2026, 1, 1))
+            )
+            await uow.session.flush()
+
+
+async def test_uow_rolls_back_on_error(
+    session_factory: async_sessionmaker[AsyncSession], clock: FixedClock
+) -> None:
+    with pytest.raises(RuntimeError):
+        async with UnitOfWork(session_factory) as uow:
+            await UserRepository(uow.session, clock).ensure(5, tz="Asia/Tashkent", locale="uz")
+            raise RuntimeError("x")
+    async with UnitOfWork(session_factory) as uow:
+        assert await UserRepository(uow.session, clock).get_by_telegram_id(5) is None
+
+
+async def test_user_ensure_idempotent(
+    session_factory: async_sessionmaker[AsyncSession], clock: FixedClock
+) -> None:
+    async with UnitOfWork(session_factory) as uow:
+        repo = UserRepository(uow.session, clock)
+        a = await repo.ensure(42, tz="Asia/Tashkent", locale="uz")
+        b = await repo.ensure(42, tz="UTC", locale="en")  # mavjudni o'zgartirmaydi
+    assert a.id == b.id
+    assert b.tz == "Asia/Tashkent"
+
+
+async def test_settings_upsert_and_delete(
+    session_factory: async_sessionmaker[AsyncSession], clock: FixedClock
+) -> None:
+    async with UnitOfWork(session_factory) as uow:
+        user = await UserRepository(uow.session, clock).ensure(42, tz="Asia/Tashkent", locale="uz")
+        repo = SettingsRepository(uow.session, clock)
+        assert await repo.get(user.id, "report.morning_time", "08:00") == "08:00"
+        await repo.set(user.id, "report.morning_time", "07:30")
+        await repo.set(user.id, "report.morning_time", "07:45")
+        await repo.set(user.id, "jobs.filters", {"a": [1, 2]})
+        assert await repo.get(user.id, "report.morning_time") == "07:45"
+        assert await repo.get(user.id, "jobs.filters") == {"a": [1, 2]}
+        await repo.delete(user.id, "report.morning_time")
+        assert await repo.get(user.id, "report.morning_time") is None
+
+
+async def test_audit_and_fk_enforced(
+    session_factory: async_sessionmaker[AsyncSession], clock: FixedClock
+) -> None:
+    async with UnitOfWork(session_factory) as uow:
+        user = await UserRepository(uow.session, clock).ensure(42, tz="Asia/Tashkent", locale="uz")
+        await AuditRepository(uow.session, clock).add(user.id, "settings.update", "settings", "k")
+    with pytest.raises(IntegrityError):
+        async with UnitOfWork(session_factory) as uow:
+            uow.session.add(AuditLog(user_id=9999, at=clock.now_utc(), action="a"))
+    with pytest.raises(IntegrityError):  # llm_usage.status CHECK
+        async with UnitOfWork(session_factory) as uow:
+            uow.session.add(
+                PendingAction(
+                    id="x", user_id=9999, kind="k", payload={}, expires_at=clock.now_utc()
+                )
+            )
