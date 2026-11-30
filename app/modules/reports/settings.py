@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Literal
+from zoneinfo import ZoneInfo
 
+from sqlalchemy import delete, or_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.clock import Clock
 from app.core.context import UserContext
 from app.core.db import UnitOfWork
 from app.core.errors import ValidationFailed
+from app.core.models import Setting, User
 from app.core.repositories import SettingsRepository
 from app.modules.reports.weather import DEFAULT_LAT, DEFAULT_LON
 from app.scheduler.repository import JobRepository
@@ -113,6 +116,31 @@ class ReportSettings:
                 misfire_grace_seconds=REPORT_GRACE_SECONDS,
                 enabled=await self.is_enabled(ctx, kind),
             )
+
+    async def reset(self, user_id: int) -> int:
+        """`/wipe reports`: `report.*`/`weather.*` sozlamalari o'chadi, joblar defaultga
+        (08:00/20:00, yoqilgan) qaytadi. O'chirilgan sozlamalar soni qaytadi. Idempotent."""
+        async with UnitOfWork(self._factory) as uow:
+            res = await uow.session.execute(
+                delete(Setting).where(
+                    Setting.user_id == user_id,
+                    or_(Setting.key.like("report.%"), Setting.key.like("weather.%")),
+                )
+            )
+            n = int(res.rowcount or 0)  # type: ignore[attr-defined]
+            user = await uow.session.get(User, user_id)
+            if user is None:
+                return n
+            ctx = UserContext(user.id, user.telegram_user_id, ZoneInfo(user.tz), user.locale)
+        now = self._clock.now_utc()
+        for kind, hhmm in DEFAULT_TIMES.items():
+            nxt = next_cron_run(hhmm, now, ctx.tz)
+            if not await self._jobs.reschedule(
+                user_id, JOB_KIND[kind], "", cron=hhmm, next_run_at=nxt, enabled=True
+            ):
+                await self.ensure_jobs(ctx)
+                break
+        return n
 
     async def weather_config(self, ctx: UserContext) -> WeatherConfig:
         async with UnitOfWork(self._factory) as uow:

@@ -125,3 +125,10 @@ ruff (app/modules, app/core, tests, migrations), mypy strict toza; 216 test yash
 4. Postgres: qidiruv `DatabaseError` ko'taradi, FTS migratsiya qismi o'tkazib yuboriladi (tsvector keyingi faza, ADR-0005).
 5. Qayd mazmuni DB'da ochiq (shifrlanmagan); backup age bilan shifrlanadi (devops). Karta-ga o'xshash raqamlar qaydlarda maskalanmaydi (egasining erkin matni).
 6. Teg filtri bilan qidiruvda `limit` SQL ichida qo'llanadi (to'g'ri); katta bazada bm25 + `LIKE` yo'q, tezlik muammosi kutilmaydi.
+
+## /wipe: modullar ulandi (2026-11-30, ikkinchi o'tish)
+- Yagona yig'ish joyi: `app.wiring.build_wipe_registry(session_factory, *, notes, llm_cache, report_settings, jobs) -> WipeRegistry` (faqat shu funksiya `wiring.py` ga qo'shildi; main.py'ga tegilmadi). bot-ux `/wipe` handleri uchun shuni chaqirib `registry.wipe(user_id)` ishlatadi; `llm_cache` = `LLMCacheStore` (`clear()` bor), `jobs` = `scheduler.repo`, `report_settings` = `SchedulerRuntime.report_settings`.
+- Nomlar: `llm_cache, notes, pending_actions, reminders, reports, scheduled_jobs`. Har modul o'z `register_wipe` ini beradi: `app/modules/reminders/wipe.py`, `app/modules/reports/wipe.py` (`ReportSettings.reset`), `app/scheduler/wipe.py` (`JobRepository.delete_wipeable`), `app/core/wipe.py::register_core_wipe`, notes (`NotesService.register_wipe`).
+- Qarorlar: (1) `llm_usage` o'chirilmaydi: byudjet qo'riqchisi va narx hisobi manbai, mazmun yo'q. (2) `scheduled_jobs` faqat `reminders.*` va bir martalik joblarni o'chiradi, `maintenance.*` hech qachon. (3) Hisobot joblari o'chirilmaydi, `reports` wipe ularni defaultga (08:00/20:00, yoqilgan) qaytaradi va `report.*`/`weather.*` sozlamalarini tozalaydi; o'chirilsa hisobotlar restartgacha jim qolardi (`ensure_jobs` faqat startda). (4) `audit_log` qoladi (wipe izi).
+- Testlar: `tests/test_wipe_modules.py` (har modul, tizim joblari qoladi, user izolyatsiyasi, bitta xato boshqasini to'xtatmaydi, idempotentlik).
+- `ruff format --check .` butun repoda toza; mypy strict toza; 405 test yashil.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -72,7 +73,8 @@ async def test_stranger_dropped_silently(caplog: pytest.LogCaptureFixture) -> No
     assert rec.calls == []
     text = " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
     assert "user_hash" in text  # xom ID emas, hash
-    assert "999" not in text.replace("owner_guard", "")
+    # Faqat alohida raqam sifatida: vaqt tamg'alaridagi tasodifiy "999" hisobga olinmaydi.
+    assert not re.search(r"(?<![\d.\-])999(?![\d.])", re.sub(r"Task-\d+", "", text))
     assert "hunter2" not in text
     assert "25000" not in text
     assert "ownerlike" not in text  # username ham log'ga tushmaydi
@@ -107,7 +109,7 @@ async def test_group_chat_update_from_owner_dropped(caplog: pytest.LogCaptureFix
     assert rec.calls == []
     text = " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
     assert "hunter2" not in text
-    assert "-100" not in text
+    assert not re.search(r"(?<![\d.])-100(?![\d.])", re.sub(r"Task-\d+", "", text))
 
 
 async def test_missing_chat_fail_closed() -> None:

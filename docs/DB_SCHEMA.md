@@ -112,7 +112,8 @@ erDiagram
   notes {
     int id PK
     int user_id FK
-    text body
+    text body "asl matn (ko'rsatish uchun)"
+    text search_text "normalize_text(body); FTS5 shuni indekslaydi"
     datetime created_at
     datetime updated_at
   }
@@ -345,17 +346,33 @@ erDiagram
 - `consumed_at` bir martalikni ta'minlaydi (double-click himoyasi).
 
 ### notes + FTS5
+- `notes.body` = asl matn; `notes.search_text` NOT NULL = `normalize_text(body)` (apostrof U+0027/U+02BB/U+2019 -> `'`, kichik harf va h.k.). FTS5 `content='notes'` tashqi kontent rejimida bo'lgani uchun normalizatsiyalangan matn alohida ustunda turishi shart (`body` indekslanmaydi). Servis har yozishda ikkalasini birga yangilaydi.
+- `note_tags` PK(`note_id`, `tag`), `tag` kichik harfda, FK `ON DELETE CASCADE`; indeks `ix_note_tags_tag(tag)`. Indeks `ix_notes_user_id_created_at(user_id, created_at)`.
+- FTS5 (faqat SQLite, migratsiya `0003`, `op.execute`, `dialect.name == "sqlite"` sharti bilan):
 ```sql
 CREATE VIRTUAL TABLE notes_fts USING fts5(
-  body,
+  search_text,
   content='notes', content_rowid='id',
   tokenize='unicode61 remove_diacritics 2'
 );
--- sinxronizatsiya triggerlari: notes AFTER INSERT/UPDATE/DELETE -> notes_fts ('delete' buyrug'i bilan)
+-- triggerlar: notes_fts_ai (AFTER INSERT), notes_fts_ad (AFTER DELETE, 'delete' buyrug'i),
+-- notes_fts_au (AFTER UPDATE: 'delete' eski + insert yangi)
 ```
-- `unicode61` o'zbek lotin (`o'`, `g'` apostrof) uchun: apostrof (U+0027, U+02BB, U+2019) indekslashdan oldin **normalizatsiya** qilinadi (servisda body va query ikkalasi uchun bir xil funksiya). # VERIFY: `remove_diacritics 2` SQLite >= 3.27 talab qiladi; Docker image'dagi SQLite versiyasini tekshirish.
-- Alembic: FTS5 virtual jadval va triggerlar `op.execute()` bilan, dialect sharti bilan (`if bind.dialect.name == "sqlite"`). Postgres uchun ekvivalent: `tsvector GENERATED` ustun + GIN indeks (`ADR/0005`).
-- `note_tags` PK(`note_id`, `tag`), `tag` kichik harfda.
+- Qidiruv so'rovi ham xuddi shu `normalize_text` dan o'tadi (`build_fts_query`), FTS operatorlari ekranlanadi.
+- `/wipe notes`: `notes` qatorlari o'chadi, `_ad` trigger FTS indeksini ham tozalaydi; `note_tags` CASCADE.
+- # VERIFY: `remove_diacritics 2` SQLite >= 3.27 talab qiladi (Docker image versiyasi).
+- Postgres: `tsvector GENERATED` + GIN (`ADR/0005`); hozir migratsiyada o'tkazib yuboriladi, qidiruv Postgresda `DatabaseError` beradi.
+
+### /wipe (qaysi jadval qaysi nom bilan)
+| Nom | Jadval(lar) | Izoh |
+|---|---|---|
+| `notes` | notes, note_tags, notes_fts | |
+| `reminders` | reminders, reminder_fires | fire'lar avval aniq o'chadi |
+| `scheduled_jobs` | `reminders.*` kindlar va bir martalik joblar | `maintenance.*` va boshqa tizim joblari qoladi |
+| `reports` | settings `report.*`/`weather.*` | job o'chmaydi, 08:00/20:00 yoqilgan holatga qaytadi |
+| `pending_actions` | pending_actions | |
+| `llm_cache` | llm_cache | user-scoped emas (bitta owner) |
+| (yo'q) | `llm_usage`, `audit_log`, `settings` (qolgani), `cache_entries` | `llm_usage` byudjet qo'riqchisi manbai: o'chirilsa sarf nolga tushadi; mazmun yo'q. `audit_log` wipe izi |
 
 ### finance
 - `finance_categories` UNIQUE(`user_id`, `name`, `kind`); `category_aliases` UNIQUE(`category_id`, `alias`), alias kichik harf ("taksi", "yandex", "metro" -> Transport).

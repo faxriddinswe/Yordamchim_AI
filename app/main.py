@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import signal
 from collections.abc import Iterable, Mapping
+from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, Router
@@ -19,7 +22,11 @@ from app.bot.handlers.cost import build_cost_router
 from app.bot.i18n import t
 from app.bot.middlewares.owner_only import OwnerOnlyMiddleware, derive_hash_key
 from app.bot.notifications import make_budget_hook
-from app.bot.router import build_registry, build_root_router
+from app.bot.router import build_feature_routers, build_registry, build_root_router
+from app.bot.services.confirmations import ConfirmationService
+from app.bot.services.pending import PendingStore
+from app.bot.services.reminder_flow import ReminderFlow
+from app.bot.services.wipe_flow import WipeFlow
 from app.core.clock import SystemClock
 from app.core.config import Settings, load_settings_or_exit
 from app.core.context import UserContext
@@ -30,11 +37,25 @@ from app.core.logging import setup_logging
 from app.core.migrate import ensure_schema_current
 from app.core.repositories import UserRepository
 from app.llm import BudgetGuard, LLMClient, build_llm
+from app.llm.cache import LLMCacheStore
 from app.llm.client import DisabledLLM
 from app.llm.usage import UsageRecorder
-from app.wiring import SchedulerRuntime, start_scheduler
+from app.modules.notes.service import NotesService
+from app.wiring import SchedulerRuntime, build_wipe_registry, start_scheduler
 
 log = logging.getLogger("app.main")
+
+ALLOWED_UPDATES = ["message", "callback_query"]
+
+
+def install_shutdown_signals(task: asyncio.Task[object]) -> None:
+    """SIGTERM/SIGINT (`docker stop`) -> asosiy task cancel -> `finally` bloklari ishlaydi
+    (scheduler.stop + heartbeat 'clean'). Polling boshlangach aiogram o'zining handle_signals
+    handlerini o'rnatadi (xuddi shu natija: polling toza tugaydi)."""
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        with contextlib.suppress(NotImplementedError):  # Windows
+            loop.add_signal_handler(sig, task.cancel)
 
 
 def build_dispatcher(
@@ -68,6 +89,17 @@ def build_dispatcher(
 
 
 async def run(settings: Settings) -> None:
+    task = asyncio.current_task()
+    if task is not None:
+        install_shutdown_signals(task)
+    try:
+        await _run(settings)
+    except asyncio.CancelledError:
+        # SIGTERM/SIGINT: finally bloklari (clean shutdown belgisi) bajarilgan; normal chiqish.
+        log.info("bot_stopped", extra={"event": "app.stop"})
+
+
+async def _run(settings: Settings) -> None:
     engine = create_engine(settings.database_url)
     try:
         await ensure_schema_current(engine)
@@ -109,6 +141,16 @@ async def run(settings: Settings) -> None:
                 registry.to_bot_commands({c.name: t(c.description_key) for c in registry.all()})
             )
             scheduler_rt = await start_scheduler(settings, factory, clock, ctx, bot, llm, health)
+            notes = NotesService(factory, clock)
+            pending = PendingStore(factory, clock)
+            confirmations = ConfirmationService(pending)
+            wipe_registry = build_wipe_registry(
+                factory,
+                notes=notes,
+                llm_cache=LLMCacheStore(factory, clock, timedelta(0)),
+                report_settings=scheduler_rt.report_settings,
+                jobs=scheduler_rt.scheduler.repo,
+            )
             dp = build_dispatcher(
                 OwnerOnlyMiddleware(
                     settings.owner_telegram_id,
@@ -117,7 +159,7 @@ async def run(settings: Settings) -> None:
                 ),
                 health,
                 registry,
-                extra=[build_cost_router(reporter, registry)],
+                extra=[build_cost_router(reporter, registry), *build_feature_routers()],
                 llm=llm,
                 usage_recorder=usage_recorder,
                 budget_guard=budget_guard,
@@ -125,11 +167,15 @@ async def run(settings: Settings) -> None:
                     "reminders": scheduler_rt.reminders,
                     "report_settings": scheduler_rt.report_settings,
                     "alerts": scheduler_rt.alerts,
+                    "notes": notes,
+                    "confirmations": confirmations,
+                    "reminder_flow": ReminderFlow(scheduler_rt.reminders, pending, confirmations),
+                    "wipe_flow": WipeFlow(wipe_registry, pending, confirmations, factory, clock),
                 },
             )
             log.info("bot_starting", extra={"event": "app.start", "env": settings.app_env})
             # Faqat kerakli update turlari (inline_query, chat_member va h.k. kelmaydi).
-            await dp.start_polling(bot, allowed_updates=["message", "callback_query"])
+            await dp.start_polling(bot, allowed_updates=ALLOWED_UPDATES, handle_signals=True)
         finally:
             if scheduler_rt is not None:
                 await scheduler_rt.stop()

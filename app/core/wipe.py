@@ -9,8 +9,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
+from typing import Protocol
 
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.db import session_scope
 from app.core.errors import ValidationFailed
+from app.core.models import PendingAction
 
 log = logging.getLogger(__name__)
 
@@ -58,3 +64,32 @@ class WipeRegistry:
                     "wipe_module_failed", extra={"wipe_module": name, "exc_type": failed[name]}
                 )
         return WipeReport(deleted=deleted, failed=failed)
+
+
+class Clearable(Protocol):
+    async def clear(self) -> int: ...
+
+
+def register_core_wipe(
+    registry: WipeRegistry,
+    session_factory: async_sessionmaker[AsyncSession],
+    llm_cache: Clearable,
+) -> None:
+    """Core jadvallar: `pending_actions`, `llm_cache`.
+
+    `llm_usage` ATAYLAB yo'q: u narx hisobi va byudjet qo'riqchisi (oylik sarf) manbai; o'chirilsa
+    sarf nolga tushib byudjet limiti aylanib o'tiladi. Unda mazmun yo'q (faqat token/narx/model),
+    shuning uchun maxfiylik xavfi ham yo'q. `audit_log` ham qoladi (wipe izi).
+    """
+
+    async def _pending(user_id: int) -> int:
+        async with session_scope(session_factory) as s:
+            res = await s.execute(delete(PendingAction).where(PendingAction.user_id == user_id))
+            return int(res.rowcount or 0)  # type: ignore[attr-defined]
+
+    async def _llm_cache(_user_id: int) -> int:
+        # llm_cache user-scoped emas (bitta owner): hammasi tozalanadi
+        return await llm_cache.clear()
+
+    registry.register("pending_actions", _pending)
+    registry.register("llm_cache", _llm_cache)

@@ -16,6 +16,17 @@ UZ: Final[dict[str, str]] = {
     "cmd.help": "Mavjud buyruqlar ro'yxati",
     "cmd.health": "Tizim holatini tekshirish",
     "cmd.cost": "Oylik LLM xarajati",
+    "cmd.remind": "Eslatma qo'shish: /remind ertaga 10da dars",
+    "cmd.reminders": "Faol eslatmalar ro'yxati",
+    "cmd.offsets": "Eslatma oldindan xabarlarini sozlash",
+    "cmd.note": "Qayd saqlash: /note matn",
+    "cmd.notes": "So'nggi qaydlar (/notes #teg)",
+    "cmd.find": "Qaydlardan qidirish: /find so'z",
+    "cmd.delnote": "Qaydni o'chirish: /delnote raqam",
+    "cmd.reports": "Hisobotlar holati",
+    "cmd.morning": "Ertalabki hisobot: /morning 08:00 | on | off",
+    "cmd.evening": "Kechki hisobot: /evening 20:00 | on | off",
+    "cmd.wipe": "Ma'lumotlarni o'chirish: /wipe modul | all",
     # /start, /help
     "start.text": (
         "Salom! Men Yordamchim: shaxsiy yordamchi botingizman.\n"
@@ -23,7 +34,9 @@ UZ: Final[dict[str, str]] = {
     ),
     "help.title": "Mavjud buyruqlar:",
     "help.line": "/{name}: {description}",
-    "help.footer": "Boshqa imkoniyatlar (xarajat, eslatma, qayd) keyingi bosqichlarda qo'shiladi.",
+    "help.footer": (
+        'Oddiy matn yozsangiz ham bo\'ladi: "ertaga 10da dars" (eslatma), "Saqla: matn" (qayd).'
+    ),
     # /health
     "health.ok": "Hammasi joyida.",
     "health.fail": "Muammo bor.",
@@ -62,6 +75,71 @@ UZ: Final[dict[str, str]] = {
     "confirm.edit": "Tahrirlash uchun yangi qiymatni yuboring.",
     "confirm.not_yours": "Bu tugma sizga tegishli emas.",
     "confirm.stale": "Bu so'rov eskirgan yoki allaqachon bajarilgan.",
+    # Eslatmalar
+    "btn.done": "Bajarildi",
+    "btn.snooze_10m": "10 daq",
+    "btn.snooze_1h": "1 soat",
+    "btn.snooze_tomorrow": "Ertaga",
+    "btn.delete": "O'chirish",
+    "reminder.created": "Eslatma qo'shildi (#{id}): {line}",
+    "reminder.confirm_ask": "Eslatma: {when} - {text}\nTo'g'rimi?",
+    "reminder.edit_prompt": "Eslatmani to'liq qayta yozing, masalan: ertaga 10:00 dars.",
+    "reminder.needs_time": "Vaqtni aniqlay olmadim. Masalan: ertaga 10:00 dars.",
+    "reminder.not_understood": (
+        "Tushunmadim. Eslatma uchun vaqt yozing (ertaga 10da dars), qayd uchun: Saqla: matn."
+    ),
+    "reminder.invalid": "Eslatma vaqti o'tmishda yoki noto'g'ri. Qayta yozing.",
+    "reminder.not_found": "Eslatma topilmadi.",
+    "reminder.done": "Bajarildi.",
+    "reminder.done_next": "Bajarildi. Keyingisi rejalashtirildi.",
+    "reminder.deleted": "O'chirildi.",
+    "reminder.snoozed": "Kechiktirildi.",
+    "reminder.remind_usage": "Foydalanish: /remind ertaga 10da dars",
+    "reminder.list_empty": "Faol eslatma yo'q.",
+    "reminder.list_title": "Faol eslatmalar:",
+    "reminder.list_hint": "Oldindan xabarlarni sozlash: /offsets 12 1kun 1soat 0",
+    "reminder.offsets_usage": (
+        "Foydalanish: /offsets <raqam> <1kun 1soat 30daq 0>. 0 = vaqtida. Eng ko'pi 5 ta."
+    ),
+    "reminder.offsets_set": "Eslatma #{id}: {count} ta xabar vaqti saqlandi.",
+    # Qaydlar
+    "note.saved": "Qayd saqlandi (#{id}).",
+    "note.empty": "Qayd matni bo'sh. Foydalanish: /note matn",
+    "note.too_long": "Qayd juda uzun (4000 belgigacha).",
+    "note.list_empty": "Qaydlar yo'q.",
+    "note.list_title": "So'nggi qaydlar:",
+    "note.find_usage": "Foydalanish: /find so'z",
+    "note.find_empty": "Hech narsa topilmadi.",
+    "note.find_title": "Topilgan qaydlar:",
+    "note.delete_usage": "Foydalanish: /delnote raqam",
+    "note.deleted": "Qayd o'chirildi.",
+    "note.not_found": "Bunday qayd yo'q.",
+    # Hisobotlar
+    "reports.title": "Hisobotlar:",
+    "reports.line_morning": "Ertalabki: {time} ({state})",
+    "reports.line_evening": "Kechki: {time} ({state})",
+    "reports.on": "yoqilgan",
+    "reports.off": "o'chirilgan",
+    "reports.hint": "O'zgartirish: /morning 07:30, /evening off",
+    "reports.kind_morning": "Ertalabki hisobot",
+    "reports.kind_evening": "Kechki hisobot",
+    "reports.enabled": "{kind} yoqildi.",
+    "reports.disabled": "{kind} o'chirildi.",
+    "reports.time_set": "{kind} vaqti: {time}.",
+    "reports.usage": "Foydalanish: /{cmd} 08:00 | on | off",
+    "reports.bad_time": "Vaqt formati noto'g'ri. Masalan: /{cmd} 07:30",
+    # /wipe
+    "wipe.usage": "Foydalanish: /wipe <modul> yoki /wipe all. Modullar: {modules}",
+    "wipe.unknown": "Noma'lum modul. Mavjud: {modules}",
+    "wipe.warn": (
+        "DIQQAT: {modules} ma'lumotlari QAYTARIB BO'LMAS tarzda o'chiriladi. Davom etasizmi?"
+    ),
+    "wipe.code_ask": "Tasdiqlash uchun 5 daqiqa ichida shu xabarni yuboring:\nWIPE {code}",
+    "wipe.code_invalid": "Kod noto'g'ri yoki eskirgan. Hech narsa o'chirilmadi.",
+    "wipe.backup_failed": "Zaxira nusxa olinmadi, shuning uchun hech narsa o'chirilmadi.",
+    "wipe.done": "O'chirish yakunlandi:",
+    "wipe.line_ok": "- {name}: {count} ta",
+    "wipe.line_fail": "- {name}: XATO (o'chirilmadi)",
     # Xatolar
     "error.generic": "Kutilmagan xatolik yuz berdi. Keyinroq qayta urinib ko'ring.",
     "error.validation": "Kiritilgan ma'lumot noto'g'ri. Tekshirib, qayta yuboring.",

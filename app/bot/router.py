@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from aiogram import Router
 
 from app.bot.commands import CommandRegistry
-from app.bot.handlers import basic, errors, fallback
+from app.bot.handlers import basic, confirm, errors, fallback, notes, reminders, reports, wipe
 
 
 def build_registry() -> CommandRegistry:
@@ -18,6 +18,11 @@ def build_registry() -> CommandRegistry:
     registry.register("start", "cmd.start")
     registry.register("help", "cmd.help")
     registry.register("health", "cmd.health")
+    for name in (
+        "remind", "reminders", "offsets", "note", "notes", "find", "delnote",
+        "reports", "morning", "evening", "wipe",
+    ):  # fmt: skip
+        registry.register(name, f"cmd.{name}")
     return registry
 
 
@@ -29,3 +34,14 @@ def build_root_router(extra: Iterable[Router] = ()) -> Router:
         root.include_router(r)
     root.include_router(fallback.build_router())
     return root
+
+
+def build_feature_routers() -> list[Router]:
+    """Tartib muhim: wipe kodi va "Saqla:" erkin matn eslatmasidan OLDIN; eslatma oxirida."""
+    return [
+        confirm.build_router(),
+        wipe.build_router(),
+        notes.build_router(),
+        reports.build_router(),
+        reminders.build_router(),
+    ]

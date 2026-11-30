@@ -15,10 +15,13 @@ from app.core.clock import Clock
 from app.core.config import Settings
 from app.core.context import UserContext
 from app.core.health import HealthService
+from app.core.wipe import Clearable, WipeRegistry, register_core_wipe
 from app.llm import purge_expired_llm_cache
 from app.llm.client import DisabledLLM, LLMClient
+from app.modules.notes.service import NotesService
 from app.modules.reminders.api import FireProcessor, ReminderParser, ReminderService
 from app.modules.reminders.jobs import purge_old_reminders
+from app.modules.reminders.wipe import register_wipe as register_reminders_wipe
 from app.modules.reports.api import (
     AiohttpJsonFetcher,
     ReportBuilder,
@@ -31,6 +34,7 @@ from app.modules.reports.api import (
     WeatherService,
     register_report_jobs,
 )
+from app.modules.reports.wipe import register_wipe as register_reports_wipe
 from app.scheduler.heartbeat import HeartbeatStore, format_restart_message
 from app.scheduler.loop import Scheduler
 from app.scheduler.maintenance import (
@@ -40,8 +44,29 @@ from app.scheduler.maintenance import (
     register_maintenance_job,
 )
 from app.scheduler.registry import JobRegistry
+from app.scheduler.repository import JobRepository
+from app.scheduler.wipe import register_wipe as register_scheduler_wipe
 
 log = logging.getLogger(__name__)
+
+
+def build_wipe_registry(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    notes: NotesService,
+    llm_cache: Clearable,
+    report_settings: ReportSettings,
+    jobs: JobRepository,
+) -> WipeRegistry:
+    """`/wipe` registry'sining YAGONA yig'ilish joyi. Nomlar: notes, reminders, reports,
+    scheduled_jobs, pending_actions, llm_cache. Yangi modul shu yerga bitta qator qo'shadi."""
+    registry = WipeRegistry()
+    notes.register_wipe(registry)
+    register_reminders_wipe(registry, session_factory)
+    register_reports_wipe(registry, report_settings)
+    register_scheduler_wipe(registry, jobs)
+    register_core_wipe(registry, session_factory, llm_cache)
+    return registry
 
 
 @dataclass
@@ -84,9 +109,10 @@ async def start_scheduler(
     llm: LLMClient,
     health: HealthService,
 ) -> SchedulerRuntime:
+    from app.bot.keyboards.reminders import reminder_markup
     from app.bot.scheduler_notifier import TelegramNotifier
 
-    notifier = TelegramNotifier(bot)
+    notifier = TelegramNotifier(bot, reminder_markup=reminder_markup)
 
     async def send_owner(text: str) -> None:
         await notifier.send_text(ctx.telegram_user_id, text)
@@ -142,9 +168,8 @@ async def start_scheduler(
     register_maintenance_job(registry, maintenance)
     await ensure_maintenance_job(scheduler.repo, clock, ctx)
 
-    # VERIFY: SIGTERM (docker stop) toza to'xtatishni ishga tushirmaydi (signal handler yo'q)
-    # => keyingi startda "crash" xabari. Real Telegram bilan sinalmagan (egasi /start yozgan
-    # bo'lishi kerak).
+    # SIGTERM/SIGINT: app/main.py (`install_shutdown_signals` + aiogram handle_signals) ->
+    # finally'da SchedulerRuntime.stop() -> heartbeat clean=True.
     task = asyncio.create_task(scheduler.run(), name="scheduler")
     # /health: oxirgi tick yoshi < 120s (birinchi tick ishga tushgach)
     health.register("scheduler", scheduler.health_check(max_age_seconds=120))

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.db import session_scope
@@ -242,6 +242,23 @@ class JobRepository:
                     ScheduledJob.interval_seconds.is_(None),
                     ScheduledJob.last_run_at.is_not(None),
                     ScheduledJob.last_run_at < before,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            return int(res.rowcount or 0)  # type: ignore[attr-defined]
+
+    async def delete_wipeable(self, user_id: int, user_prefixes: Collection[str]) -> int:
+        """`/wipe`: egasining eslatma-turdagi joblari (kind prefiksi bo'yicha) va bir martalik
+        (cron/interval yo'q) joblari. Tizim joblari (`maintenance.*`) HECH QACHON o'chmaydi."""
+        cond: list[ColumnElement[bool]] = [ScheduledJob.kind.like(f"{p}%") for p in user_prefixes]
+        cond.append(and_(ScheduledJob.cron.is_(None), ScheduledJob.interval_seconds.is_(None)))
+        async with session_scope(self._factory) as s:
+            res = await s.execute(
+                delete(ScheduledJob)
+                .where(
+                    ScheduledJob.user_id == user_id,
+                    or_(*cond),
+                    ~ScheduledJob.kind.like("maintenance.%"),
                 )
                 .execution_options(synchronize_session=False)
             )

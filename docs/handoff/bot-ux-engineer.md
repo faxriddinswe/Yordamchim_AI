@@ -36,3 +36,40 @@ Sana: 2026-11-30. 53 test (13 yangi `tests/test_bot.py`), ruff, ruff format, myp
 - Testlar: `tests/test_bot_llm_wiring.py` (89 test yashil; ruff, format, mypy strict).
 - Chegara: owner chat id = `OWNER_TELEGRAM_ID` (private chat); egasi botga kamida bir marta /start yozmagan bo'lsa Telegram xabarni rad etadi, hook xato ko'taradi va qayta uriniladi.
 - # VERIFY: real Telegram'da hook xabari va /cost sinalmadi.
+
+
+# Faza 2: bot handlerlari (2026-11-30)
+
+ruff, ruff format, mypy strict toza; 426 test yashil (21 yangi: `tests/test_bot_handlers.py`, `tests/test_main_shutdown.py`, harness `tests/bot_helpers.py`).
+
+## Nima qilindi
+| Joy | Mazmun |
+|---|---|
+| `app/bot/handlers/reminders.py` | `/remind`, `/reminders` (tugmali ro'yxat), `/offsets <id> 1kun 1soat 30daq 0`, eslatma tugmalari (`ReminderCb`), [Edit] holati (FSM `ReminderEdit`), erkin matn fallback |
+| `app/bot/handlers/notes.py` | `/note`, `/notes [#teg]`, `/find`, `/delnote`, "Saqla: ..." (mos kelmasa `SkipHandler`) |
+| `app/bot/handlers/reports.py` | `/reports`, `/morning`, `/evening` (`HH:MM`, `on`, `off`; vaqt qo'yilsa avtomatik yoqiladi) |
+| `app/bot/handlers/wipe.py`, `services/wipe_flow.py` | `/wipe <modul\|all>` |
+| `app/bot/handlers/confirm.py` | Umumiy `ConfirmCb` handleri (OwnerBoundFilter) + begona owner tugmasi -> "sizga tegishli emas" |
+| `app/bot/services/` | `PendingStore`, `ConfirmationService` (kind bo'yicha yo'naltirish), `ReminderFlow`, `WipeFlow`, `Reply` DTO |
+| `app/bot/keyboards/reminders.py` | `reminder_keyboard`, `list_keyboard`, `reminder_markup(FireMessage)` hook (`app/wiring.py` da `TelegramNotifier(bot, reminder_markup=...)`) |
+| `app/bot/parsing.py` | `parse_offsets`, `looks_like_reminder` |
+| `app/bot/router.py` | `build_registry` yangi buyruqlar bilan (/help va menyu shundan), `build_feature_routers()` (tartib muhim) |
+| `app/main.py` | servislar ulandi; `WipeRegistry` (notes, reminders, reports, llm_cache); signal bilan toza to'xtatish |
+
+workflow_data nomlari: `reminders`, `report_settings`, `alerts`, `notes`, `confirmations`, `reminder_flow`, `wipe_flow`.
+
+## Oqimlar
+- **Tasdiq**: `PendingStore.create` -> `confirm_keyboard(pid, user_id)`; `ConfirmCb` handleri `claim` (atomik, bir martalik) qiladi; ikkinchi bosish/eskirgan -> `confirm.stale`; boshqa `owner_id` -> `OwnerBoundFilter` o'tkazmaydi, claim sarflanmaydi. [Edit]: foydalanuvchi eslatmani to'liq qayta yozadi (FSM MemoryStorage, restartda yo'qoladi).
+- **/wipe**: (1) `/wipe notes` -> ogohlantirish + [Tasdiqlash]; (2) tugma -> bir martalik kod (5 daq), foydalanuvchi `WIPE <12 belgi>` yozadi; noto'g'ri/eskirgan/ikkinchi marta -> hech narsa o'chmaydi. So'ng ixtiyoriy `backup` hook (xato bersa o'chirilmaydi), `WipeRegistry.wipe(only=...)`, `audit_log("wipe", entity=modullar)`.
+- **Fallback qoidasi (erkin matn)**: boshqa handlerga mos kelmagan matn (buyruq emas, "Saqla:" emas): (1) `looks_like_reminder` (raqam yoki vaqt so'zi) bo'lmasa -> "Tushunmadim", LLM CHAQIRILMAYDI; (2) bo'lsa `ReminderService.create_from_text`: qoidaviy parser ishonchi >= 0.8 bo'lsa LLM yo'q; past bo'lsa parser LLM'ni BIR marta chaqiradi (qayta urinish yo'q); (3) ishonch past -> [Confirm]/[Edit]; vaqt yo'q -> "vaqtni aniqlay olmadim"; `ReminderParseFailed` -> "tushunmadim". Idempotency: `tg:<message_id>`, tasdiqda `pend:<pending_id>`. `/remind <matn>` filtrni chetlab o'tadi.
+- **Toza to'xtatish**: aiogram `start_polling(handle_signals=True)` SIGTERM/SIGINT'ni o'zi ushlaydi (aiogram 3.34 manbasida tekshirildi); qo'shimcha `install_shutdown_signals` startup davridagi signalni ham `task.cancel()` ga aylantiradi; `finally` -> `scheduler_rt.stop()` -> `heartbeat.mark_clean_shutdown()` -> restartda yolg'on "crash" xabari yo'q. `allowed_updates=["message","callback_query"]` (`ALLOWED_UPDATES`). Scheduler handoff'dagi "SIGTERM toza to'xtatmaydi" VERIFY bandi shu bilan yopildi (real `docker stop` bilan sinash qoldi).
+
+## # VERIFY / ochiq xavflar
+1. Real Telegram bilan sinalmadi (barcha test aiogram `feed_update` + `Message.answer` monkeypatch).
+2. Real `docker stop` SIGTERM -> "clean" belgisi sinalmadi (faqat birlik test: signal -> cancel -> finally).
+3. `looks_like_reminder` evristik (uz/ru/en so'zlar); vaqt so'zi/raqamsiz eslatma ("onamga qo'ng'iroq qil" + vaqt yo'q) baribir vaqt so'raydi/"tushunmadim" deydi. `/remind` bilan chetlab o'tish mumkin.
+4. [Edit] holati xotirada; restartdan keyin keyingi matn oddiy matn sifatida talqin qilinadi. Edit holatida buyruq yuborilsa holat saqlanadi (keyingi oddiy matn tahrir hisoblanadi).
+5. Wipe `backup` hook'i `WipeFlow(backup=...)` parametri; devops backup funksiyasi ulanmagan (main.py'da `None`). `llm_cache` wipe user-scoped emas.
+6. `/wipe` kodi xabar matnida ko'rinadi (plain text, parse_mode yo'q); begona kirishdan OwnerOnly middleware himoya qiladi.
+7. Ovozli xabar qabuli hali yo'q (STT keyingi qadam); matn bo'lmagan kontent `error.unsupported`.
+8. `tests/test_owner_only.py`: asyncio `Task-N` nomi "-100"/"999" tekshiruvlarini buzgani uchun tuzatildi (regex bilan olib tashlanadi).
