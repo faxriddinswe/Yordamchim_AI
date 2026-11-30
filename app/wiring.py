@@ -11,6 +11,7 @@ from aiogram import Bot
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.alerts import Alerter
+from app.core.backup_status import BackupStatus
 from app.core.clock import Clock
 from app.core.config import Settings
 from app.core.context import UserContext
@@ -57,10 +58,12 @@ def build_wipe_registry(
     llm_cache: Clearable,
     report_settings: ReportSettings,
     jobs: JobRepository,
+    clock: Clock | None = None,
 ) -> WipeRegistry:
     """`/wipe` registry'sining YAGONA yig'ilish joyi. Nomlar: notes, reminders, reports,
     scheduled_jobs, pending_actions, llm_cache. Yangi modul shu yerga bitta qator qo'shadi."""
     registry = WipeRegistry()
+    registry.configure_audit(session_factory, clock)
     notes.register_wipe(registry)
     register_reminders_wipe(registry, session_factory)
     register_reports_wipe(registry, report_settings)
@@ -108,6 +111,8 @@ async def start_scheduler(
     bot: Bot,
     llm: LLMClient,
     health: HealthService,
+    *,
+    backup_status: BackupStatus | None = None,
 ) -> SchedulerRuntime:
     from app.bot.keyboards.reminders import reminder_markup
     from app.bot.scheduler_notifier import TelegramNotifier
@@ -162,6 +167,14 @@ async def start_scheduler(
 
     async def old_reminders() -> int:
         return await purge_old_reminders(session_factory, clock)
+
+    if backup_status is not None:
+        status = backup_status
+
+        async def backup_check() -> int:
+            return await status.alert_if_unhealthy(clock, alerts)
+
+        maintenance.register("backup_status", backup_check)
 
     maintenance.register("llm_cache", llm_cache)
     maintenance.register("reminders", old_reminders)

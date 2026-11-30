@@ -12,7 +12,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 if command -v uv >/dev/null 2>&1; then RUN="uv run --frozen"; else RUN=""; fi
 PY=python3  # backup/restore faqat stdlib
 
-mkdir -p "$W/data" "$W/backups"
+mkdir -p "$W/data" "$W/backups" "$W/status"
 age-keygen -o "$W/id.txt" 2>"$W/pub.txt"; REC="$(sed -n 's/^Public key: //p' "$W/pub.txt")"
 age-keygen -o "$W/other.txt" 2>/dev/null
 [ -n "$REC" ] || fail "public kalit olinmadi"
@@ -41,7 +41,7 @@ PY
 
 # 2. Backup (jonli WAL DB'dan; ikki marta: retention uchun KEEP_DAILY=1)
 export DB_PATH="$W/data/app.db" BACKUP_DIR="$W/backups" BACKUP_AGE_RECIPIENT="$REC" BACKUP_TMPDIR="$W" PYTHON=python3
-export BACKUP_KEEP_DAILY=1 BACKUP_KEEP_WEEKLY=1
+export BACKUP_KEEP_DAILY=1 BACKUP_KEEP_WEEKLY=1 BACKUP_STATUS_DIR="$W/status"
 sh docker/backup/backup.sh >/dev/null || fail "backup.sh"
 sleep 1
 sh docker/backup/backup.sh >/dev/null || fail "backup.sh (2)"
@@ -50,6 +50,26 @@ F="$W/backups/daily/$(ls "$W/backups/daily")"
 case "$(head -c 21 "$F")" in "age-encryption.org/v1"*) ;; *) fail "fayl age formatida emas" ;; esac
 if grep -q "SQLite format" "$F"; then fail "backup shifrlanmagan"; fi
 [ -z "$(find "$W" -maxdepth 1 -name 'backup.*')" ] || fail "vaqtinchalik snapshot qolib ketdi"
+
+# 2b. Holat fayli: JSON, UTC vaqt, shifrlangan faylning SHA256 si; ochiq mazmun yo'q
+S="$W/status/backup_status.json"
+[ -f "$S" ] || fail "holat fayli yozilmadi"
+$PY - "$S" "$F" <<'PY' || fail "holat fayli noto'g'ri"
+import hashlib, json, sys
+from datetime import datetime, timedelta, timezone
+d = json.load(open(sys.argv[1]))
+assert set(d) == {"v", "at", "sha256_of_age_file"}, d
+at = datetime.fromisoformat(d["at"].replace("Z", "+00:00"))
+assert abs(datetime.now(timezone.utc) - at) < timedelta(minutes=5), at
+assert d["sha256_of_age_file"] == hashlib.sha256(open(sys.argv[2], "rb").read()).hexdigest()
+PY
+# Yozilmaydigan holat papkasi -> aniq xato; tmpfs yetarli emas -> aniq xato (P2-L3)
+if BACKUP_STATUS_DIR="$W/nostatus" sh docker/backup/backup.sh >/dev/null 2>&1; then fail "holat papkasi yo'q, lekin backup o'tdi"; fi
+BEFORE="$(ls "$W/backups/daily")"
+dd if=/dev/zero of="$W/big.db" bs=1M count=3 2>/dev/null
+if DB_PATH="$W/big.db" BACKUP_TMPDIR="$W" BACKUP_FAKE_FREE_KB=1 sh docker/backup/backup.sh >"$W/big.out" 2>&1; then fail "tmpfs tekshiruvi ishlamadi"; fi
+grep -q "tmpfs yetarli emas" "$W/big.out" || fail "tmpfs xatosi aniq emas: $(cat "$W/big.out")"
+[ "$BEFORE" = "$(ls "$W/backups/daily")" ] || fail "xatoda yangi fayl paydo bo'ldi"
 
 # 3. Noto'g'ri kalit va maxfiy kalitni recipient sifatida berish rad etilishi
 if sh docker/backup/restore.sh "$F" "$W/other.txt" "$W/bad.db" >/dev/null 2>&1; then fail "noto'g'ri kalit bilan ochildi"; fi

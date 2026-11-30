@@ -24,7 +24,8 @@ ENV PATH="/opt/venv/bin:$PATH" \
     TZ=Asia/Tashkent
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /app --shell /usr/sbin/nologin app \
-    && mkdir -p /data && chown app:app /data
+    && mkdir -p /data && chown app:app /data \
+    && mkdir -p /backup-status && chown app:app /backup-status
 COPY --from=builder /opt/venv /opt/venv
 WORKDIR /app
 COPY --chown=app:app alembic.ini ./

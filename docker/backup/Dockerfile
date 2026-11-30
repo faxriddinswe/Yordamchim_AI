@@ -18,6 +18,8 @@ RUN groupadd --system --gid 10001 app \
 RUN --mount=from=age,source=/age.tgz,target=/tmp/age.tgz \
     tar -xzf /tmp/age.tgz -C /usr/local/bin --strip-components=1 age/age age/age-keygen \
     && age --version
+# Holat volume'i (backup yozadi, bot read-only o'qiydi): uid 10001 egaligi named volume'ga ko'chadi.
+RUN mkdir -p /backup-status && chown 10001:10001 /backup-status
 COPY docker/backup/ /opt/backup/
 RUN chmod 0755 /opt/backup/*.sh
 USER app

@@ -335,3 +335,39 @@ async def test_wipe_llm_cache_registration(
     assert (await reg.wipe(1)).deleted == {"llm_cache": 1}
     assert await store.get("k" * 64) is None
     assert create_session_factory(engine) is not None
+
+
+# ---- P2-M1: o'chirilgan qayd matni DB faylida qolmasligi
+def _all_db_bytes(path: Path) -> bytes:
+    data = b""
+    for suffix in ("", "-wal", "-shm"):
+        f = Path(f"{path}{suffix}")
+        if f.exists():
+            data += f.read_bytes()
+    return data
+
+
+async def test_secure_delete_pragma_forced(engine: AsyncEngine) -> None:
+    async with engine.connect() as conn:
+        assert (await conn.execute(text("PRAGMA secure_delete"))).scalar() == 1
+
+
+@pytest.mark.parametrize("mode", ["delete_all", "delete_one"])
+async def test_deleted_note_text_not_left_in_db_file(
+    svc: NotesService, engine: AsyncEngine, mode: str
+) -> None:
+    db_path = Path(str(engine.url.database))
+    words = [f"zqxjtoken{i:02d}vwk" for i in range(20)]
+    ids = [(await svc.save(1, f"{w} qolgan matn")).id for w in words]
+    await svc.save(2, "boshqa foydalanuvchi qaydi")
+    assert words[0].encode() in _all_db_bytes(db_path)  # sinov mazmunli: avval fayl ichida bor
+    if mode == "delete_all":
+        assert await svc.delete_all(1) == 20
+    else:
+        for i in ids:
+            assert await svc.delete(1, i)
+    assert await svc.search(1, "zqxjtoken00vwk") == []
+    blob = _all_db_bytes(db_path)
+    left = [w for w in words if w.encode() in blob]
+    assert left == []
+    assert len(await svc.search(2, "boshqa")) == 1  # boshqa user qaydi butun

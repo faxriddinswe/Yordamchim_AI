@@ -9,7 +9,7 @@ from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.clock import Clock
-from app.core.db import session_scope
+from app.core.db import session_scope, wal_checkpoint_truncate
 from app.core.errors import ValidationFailed
 from app.core.wipe import WipeRegistry
 from app.modules.notes.repository import NoteRow, NotesRepository
@@ -105,14 +105,24 @@ class NotesService:
 
     async def delete(self, user_id: int, note_id: int) -> bool:
         async with session_scope(self._sf) as s:
-            ok = await NotesRepository(s).delete(user_id, note_id)
+            repo = NotesRepository(s)
+            ok = await repo.delete(user_id, note_id)
+            if ok:
+                await repo.fts_optimize()
+        if ok:
+            await wal_checkpoint_truncate(self._sf)
         log.info("note_deleted", extra={"mod": "notes", "note_id": note_id, "found": ok})
         return ok
 
     async def delete_all(self, user_id: int) -> int:
         """`/wipe notes`: foydalanuvchining hamma qaydi (FTS triggerlar bilan). Soni qaytadi."""
         async with session_scope(self._sf) as s:
-            n = await NotesRepository(s).delete_all(user_id)
+            repo = NotesRepository(s)
+            n = await repo.delete_all(user_id)
+            if n:
+                await repo.fts_optimize()
+        if n:
+            await wal_checkpoint_truncate(self._sf)
         log.info("notes_wiped", extra={"mod": "notes", "count": n})
         return n
 

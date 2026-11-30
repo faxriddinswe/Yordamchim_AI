@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     health_port: Annotated[int, Field(ge=1, le=65535)] = 8080
     scheduler_tick_seconds: Annotated[int, Field(ge=1, le=3600)] = 30
 
+    # --- Backup holati (RUNBOOK 7). Dev'da backup yo'q bo'lsa BACKUP_REQUIRED_FOR_WIPE=false ---
+    backup_required_for_wipe: bool = True
+    backup_status_path: str = "/backup-status/backup_status.json"
+    backup_max_age_hours: Annotated[int, Field(ge=1, le=168)] = 26
+
     # --- LLM (ADR-0004). llm_provider=None -> LLM o'chiq (faqat qoidaviy parserlar) ---
     llm_provider: Literal["anthropic", "openai", "gemini"] | None = None
     anthropic_api_key: SecretStr | None = None

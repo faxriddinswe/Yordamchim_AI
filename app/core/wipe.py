@@ -14,9 +14,11 @@ from typing import Protocol
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.db import session_scope
+from app.core.clock import Clock, SystemClock
+from app.core.db import session_scope, wal_checkpoint_truncate
 from app.core.errors import ValidationFailed
 from app.core.models import PendingAction
+from app.core.repositories import AuditRepository
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +30,7 @@ WipeFn = Callable[[int], Awaitable[int]]
 class WipeReport:
     deleted: dict[str, int] = field(default_factory=dict)
     failed: dict[str, str] = field(default_factory=dict)  # nom -> istisno TURI (matn emas)
+    audited: bool = False  # audit_log yozuvlari registry tomonidan yozildimi
 
     @property
     def ok(self) -> bool:
@@ -37,6 +40,32 @@ class WipeReport:
 class WipeRegistry:
     def __init__(self) -> None:
         self._fns: dict[str, WipeFn] = {}
+        self._factory: async_sessionmaker[AsyncSession] | None = None
+        self._clock: Clock = SystemClock()
+
+    def configure_audit(
+        self, session_factory: async_sessionmaker[AsyncSession], clock: Clock | None = None
+    ) -> None:
+        """Audit + WAL checkpoint yoqiladi: har `wipe()` modul boshiga bitta `audit_log` yozuvi
+        (action="wipe", entity=modul nomi, entity_id="ok"|"failed"; mazmunsiz) yozadi."""
+        self._factory = session_factory
+        if clock is not None:
+            self._clock = clock
+
+    async def _audit(self, user_id: int, deleted: dict[str, int], failed: dict[str, str]) -> bool:
+        if self._factory is None:
+            return False
+        try:
+            async with session_scope(self._factory) as s:
+                repo = AuditRepository(s, self._clock)
+                for name in deleted:
+                    await repo.add(user_id, "wipe", entity=name, entity_id="ok")
+                for name in failed:
+                    await repo.add(user_id, "wipe", entity=name, entity_id="failed")
+        except Exception as exc:  # audit xatosi wipe natijasini yo'qotmasin
+            log.error("wipe_audit_failed", extra={"exc_type": type(exc).__name__})
+            return False
+        return True
 
     def register(self, name: str, fn: WipeFn) -> None:
         if not name or name in self._fns:
@@ -63,7 +92,10 @@ class WipeRegistry:
                 log.error(
                     "wipe_module_failed", extra={"wipe_module": name, "exc_type": failed[name]}
                 )
-        return WipeReport(deleted=deleted, failed=failed)
+        audited = await self._audit(user_id, deleted, failed)
+        if self._factory is not None:
+            await wal_checkpoint_truncate(self._factory)
+        return WipeReport(deleted=deleted, failed=failed, audited=audited)
 
 
 class Clearable(Protocol):

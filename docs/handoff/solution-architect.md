@@ -39,7 +39,15 @@ Sana: 2026-11-30. Feature kodi yozilmadi (faqat hujjatlar).
 8. Hetzner QQS; EUR/USD kursi; Gmail API kvota; UZS minor unit (ISO 4217); GitHub fine-grained token max muddati; healthchecks.io bepul tarifi.
 9. Model nomlari/narxlar implementatsiya kunida qayta tekshirilsin.
 
+## Faza 2: SECURITY.md yangilandi (2026-11-30)
+- `docs/SECURITY.md` "Faza 0" dan "Faza 2" haqiqiy holatiga qayta yozildi (faqat hujjat, kod yo'q). Manba: security-reviewer Faza 1/2 sharhlari ("SECURITY.md muvofiqligi" jadvali), boshqa handofflar, RUNBOOK 7, kod grep bilan tekshirildi.
+- Har band holat bilan belgilandi: `amalda` / `talab` / `reja`.
+- Yangi bo'limlar: 3.1 ma'lumot oqimi (Telegram; LLM faqat `reminder_parse`, qoidaviy ishonch < 0.8 bo'lganda, maskalangan <=1000 belgi; qaydlar LLM'ga ketmaydi; Open-Meteo lat/lon 2 xona + `timezone` + umumiy UA), 3.2 backup va tashqi saqlash (egasi tanlovi), 7 `/wipe` oqimi, 7.2 oxirgi backup yangiligi talabi (fail-closed, > 26 soat -> rad), 7.3 backuplarda 8 haftagacha qolish, 7.4 FTS5 qoldiqlari, 8 log redaction va `exc_frames`, 9 owner-only + private chat, 10 byudjet qo'riqchisi, 11 ochiq xavflar (M-4 qoldig'i Gmail fazasigacha).
+- Muhim: 7.2 **talab**, kodda hali ulanmagan (`WipeFlow(backup=None)`, P2-M2). Variant (c) minimal talab sifatida yozildi; (a)/(b) egasi tanlasa ADR bilan.
+- ARCHITECTURE.md:198, :200, S18 hali eski (7 kun lokal + haftalik Telegram, "oldin avtomatik backup"); haqiqat: 14 kunlik + 8 haftalik, Telegram document qilinmagan, wipe oldidan yangilik tekshiruvi. Keyingi ARCHITECTURE yangilanishida moslash kerak.
+
 ## Ochiq xavflar
+- **P2-M2 / P2-M1** (SECURITY.md 11): prod'da `/wipe` ishlatilishidan oldin yopilishi shart.
 - **hh integratsiyasi asosiy qiymatining bir qismini yo'qotdi**: avto-ariza imkonsiz; email-alert manbasi hh.uz funksiyasiga bog'liq (tasdiqlanmagan). Agar xabarnoma bo'lmasa — faqat qo'lda manba qoladi.
 - **Google OAuth token muddati**: noto'g'ri publishing status bilan Gmail har 7 kunda uziladi; kod reauth oqimini albatta qo'llashi kerak.
 - **1 GB RAM**: matplotlib + Python OOM xavfi; kuzatish va kerak bo'lsa CPX12 (byudjetdan oshadi).

@@ -99,10 +99,15 @@ class WipeFlow:
             report = await self._registry.wipe(ctx.user_id, only=modules)
         except ValidationFailed:
             return t("wipe.unknown", loc, modules=", ".join(self._registry.names))
-        async with UnitOfWork(self._factory) as uow:
-            await AuditRepository(uow.session, self._clock).add(
-                ctx.user_id, "wipe", entity=",".join(modules)
-            )
+        if not report.audited:  # registry audit sozlanmagan bo'lsa (odatda sozlangan)
+            async with UnitOfWork(self._factory) as uow:
+                for name in (*report.deleted, *report.failed):
+                    await AuditRepository(uow.session, self._clock).add(
+                        ctx.user_id,
+                        "wipe",
+                        entity=name,
+                        entity_id="failed" if name in report.failed else "ok",
+                    )
         lines = [t("wipe.done", loc)]
         lines += [t("wipe.line_ok", loc, name=n, count=c) for n, c in report.deleted.items()]
         lines += [t("wipe.line_fail", loc, name=n) for n in report.failed]

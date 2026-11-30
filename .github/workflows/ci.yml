@@ -38,7 +38,11 @@ jobs:
         run: uv run pytest -q --cov=app/core --cov-report=term-missing --cov-fail-under=80
       - name: backup -> age -> restore sinovi
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq age
+          # age versiyasi docker/backup/Dockerfile bilan bir xil (v1.3.2) va SHA256 bilan pinlangan.
+          curl -sSfLo /tmp/age.tgz https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz
+          echo "cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10  /tmp/age.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/age.tgz -C /usr/local/bin --strip-components=1 age/age age/age-keygen
+          age --version
           sh scripts/test_backup_restore.sh
 
   audit:

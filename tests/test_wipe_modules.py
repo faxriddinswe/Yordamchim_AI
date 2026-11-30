@@ -147,3 +147,49 @@ async def test_reports_reset_without_user_and_settings_scope(
     async with session_factory() as s:
         keys = set((await s.execute(select(Setting.key))).scalars())
     assert keys == {"app.heartbeat"}
+
+
+async def test_reminders_wipe_clears_pending_and_parse_cache(
+    session_factory: Factory, clock: FixedClock
+) -> None:
+    from app.bot.services.pending import PendingStore
+    from app.modules.reminders.wipe import register_wipe as reg_rem
+
+    ctx = await make_ctx(session_factory, clock)
+    pend = PendingStore(session_factory, clock)
+    await pend.create(ctx.user_id, "reminder.create", {"text": "SIRMATN"})
+    keep = await pend.create(ctx.user_id, "other.kind", {"x": 1})
+    store = LLMCacheStore(session_factory, clock, timedelta(days=1))
+    await store.put("a" * 64, task="reminder_parse", prompt_version="v", model="m", response={})
+    await store.put("b" * 64, task="other", prompt_version="v", model="m", response={})
+    reg = WipeRegistry()
+    reg_rem(reg, session_factory)
+    assert (await reg.wipe(ctx.user_id)).ok
+    assert await _count(session_factory, PendingAction) == 1
+    assert await pend.claim(ctx.user_id, keep) is not None
+    assert await store.get("a" * 64) is None
+    assert await store.get("b" * 64) is not None
+
+
+async def test_registry_audit_ok_and_failed(session_factory: Factory, clock: FixedClock) -> None:
+    from app.core.models import AuditLog
+    from sqlalchemy import select
+
+    ctx = await make_ctx(session_factory, clock)
+    reg = WipeRegistry()
+    reg.configure_audit(session_factory, clock)
+
+    async def good(_u: int) -> int:
+        return 2
+
+    async def bad(_u: int) -> int:
+        raise RuntimeError("maxfiy matn")
+
+    reg.register("good", good)
+    reg.register("bad", bad)
+    rep = await reg.wipe(ctx.user_id)
+    assert rep.audited and rep.failed == {"bad": "RuntimeError"}
+    async with session_factory() as s:
+        rows = (await s.execute(select(AuditLog))).scalars().all()
+    got = {(r.action, r.entity, r.entity_id) for r in rows}
+    assert got == {("wipe", "good", "ok"), ("wipe", "bad", "failed")}

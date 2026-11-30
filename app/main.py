@@ -27,6 +27,7 @@ from app.bot.services.confirmations import ConfirmationService
 from app.bot.services.pending import PendingStore
 from app.bot.services.reminder_flow import ReminderFlow
 from app.bot.services.wipe_flow import WipeFlow
+from app.core.backup_status import BackupStatus
 from app.core.clock import SystemClock
 from app.core.config import Settings, load_settings_or_exit
 from app.core.context import UserContext
@@ -140,7 +141,17 @@ async def _run(settings: Settings) -> None:
             await bot.set_my_commands(
                 registry.to_bot_commands({c.name: t(c.description_key) for c in registry.all()})
             )
-            scheduler_rt = await start_scheduler(settings, factory, clock, ctx, bot, llm, health)
+            backup_status = (
+                BackupStatus(
+                    settings.backup_status_path,
+                    max_age=timedelta(hours=settings.backup_max_age_hours),
+                )
+                if settings.backup_required_for_wipe
+                else None
+            )
+            scheduler_rt = await start_scheduler(
+                settings, factory, clock, ctx, bot, llm, health, backup_status=backup_status
+            )
             notes = NotesService(factory, clock)
             pending = PendingStore(factory, clock)
             confirmations = ConfirmationService(pending)
@@ -170,7 +181,14 @@ async def _run(settings: Settings) -> None:
                     "notes": notes,
                     "confirmations": confirmations,
                     "reminder_flow": ReminderFlow(scheduler_rt.reminders, pending, confirmations),
-                    "wipe_flow": WipeFlow(wipe_registry, pending, confirmations, factory, clock),
+                    "wipe_flow": WipeFlow(
+                        wipe_registry,
+                        pending,
+                        confirmations,
+                        factory,
+                        clock,
+                        backup=backup_status.wipe_hook(clock) if backup_status else None,
+                    ),
                 },
             )
             log.info("bot_starting", extra={"event": "app.start", "env": settings.app_env})

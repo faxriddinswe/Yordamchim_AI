@@ -119,3 +119,14 @@ class NotesRepository:
     async def delete_all(self, user_id: int) -> int:
         res = await self._s.execute(delete(Note).where(Note.user_id == user_id))
         return int(getattr(res, "rowcount", 0) or 0)
+
+    async def fts_optimize(self) -> None:
+        """P2-M1: FTS5 `'delete'` faqat belgi qo'yadi; `optimize` segmentlarni birlashtirib eski
+        tokenlarni (secure_delete bilan) fizik o'chiradi. Faqat SQLite va jadval mavjud bo'lsa."""
+        if self._s.get_bind().dialect.name != "sqlite":
+            return
+        exists = await self._s.execute(
+            text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes_fts'")
+        )
+        if exists.first() is not None:
+            await self._s.execute(text("INSERT INTO notes_fts(notes_fts) VALUES('optimize')"))

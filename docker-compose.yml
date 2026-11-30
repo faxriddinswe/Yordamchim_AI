@@ -14,6 +14,8 @@ services:
       APP_ENV: prod
     volumes:
       - bot-data:/data
+      # Backup holat fayli (faqat o'qish; bot backup papkasini KO'RMAYDI). /wipe oldidan yangilik tekshiriladi.
+      - backup-status:/backup-status:ro
     restart: unless-stopped
     # Portlar e'lon qilinmaydi: long polling, /health faqat konteyner ichida (127.0.0.1).
     mem_limit: 700m
@@ -48,12 +50,16 @@ services:
       BACKUP_AT_UTC: ${BACKUP_AT_UTC:-22:30}
       DB_PATH: /data/app.db
       BACKUP_DIR: /backups
+      BACKUP_STATUS_DIR: /backup-status
     volumes:
       - bot-data:/data
       # Host papkasi egasi uid 10001 bo'lishi kerak: sudo chown 10001:10001 backups
       - ${BACKUP_HOST_DIR:-./backups}:/backups
+      - backup-status:/backup-status
     restart: unless-stopped
     depends_on: [bot]
+    # age/sqlite tarmoq talab qilmaydi (P2-L4): tarmoqsiz.
+    network_mode: none
     mem_limit: 128m
     memswap_limit: 128m
     cpus: 0.25
@@ -72,3 +78,4 @@ services:
 
 volumes:
   bot-data:
+  backup-status:

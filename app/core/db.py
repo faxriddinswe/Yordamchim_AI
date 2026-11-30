@@ -9,7 +9,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
 
-from sqlalchemy import JSON, BigInteger, DateTime, Dialect, Integer, MetaData, event
+from sqlalchemy import JSON, BigInteger, DateTime, Dialect, Integer, MetaData, event, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
@@ -67,9 +67,26 @@ def sqlite_pragmas(dbapi_connection: Any) -> None:
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA synchronous=NORMAL")
         cur.execute("PRAGMA foreign_keys=ON")
+        # o'chirilgan sahifalar nollanadi (kompilyatsiya default'iga tayanmaymiz; P2-M1)
+        cur.execute("PRAGMA secure_delete=ON")
         cur.execute("PRAGMA busy_timeout=5000")
     finally:
         cur.close()
+
+
+async def wal_checkpoint_truncate(session_factory: async_sessionmaker[AsyncSession]) -> bool:
+    """SQLite: eski WAL freymlarini asosiy faylga o'tkazib WAL'ni qisqartiradi (`/wipe` dan
+    keyin o'chirilgan ma'lumot WAL'da qolmasin). Postgres'da no-op. Xato/band bo'lsa False
+    (wipe'ni buzmaydi)."""
+    async with session_factory() as s:
+        if s.get_bind().dialect.name != "sqlite":
+            return True
+        try:
+            row = (await s.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))).first()
+            await s.rollback()
+        except Exception:
+            return False
+    return row is not None and int(row[0]) == 0  # birinchi ustun: busy (0 = muvaffaqiyatli)
 
 
 def create_engine(database_url: str, *, echo: bool = False) -> AsyncEngine:

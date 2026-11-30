@@ -132,11 +132,16 @@ UZ: Final[dict[str, str]] = {
     "wipe.usage": "Foydalanish: /wipe <modul> yoki /wipe all. Modullar: {modules}",
     "wipe.unknown": "Noma'lum modul. Mavjud: {modules}",
     "wipe.warn": (
-        "DIQQAT: {modules} ma'lumotlari QAYTARIB BO'LMAS tarzda o'chiriladi. Davom etasizmi?"
+        "DIQQAT: {modules} ma'lumotlari QAYTARIB BO'LMAS tarzda o'chiriladi. "
+        "Oxirgi 24 soatgacha ma'lumot backupda yo'q bo'lishi mumkin; wipe qilingan ma'lumot "
+        "shifrlangan backuplarda 8 haftagacha qoladi. Davom etasizmi?"
     ),
     "wipe.code_ask": "Tasdiqlash uchun 5 daqiqa ichida shu xabarni yuboring:\nWIPE {code}",
     "wipe.code_invalid": "Kod noto'g'ri yoki eskirgan. Hech narsa o'chirilmadi.",
-    "wipe.backup_failed": "Zaxira nusxa olinmadi, shuning uchun hech narsa o'chirilmadi.",
+    "wipe.backup_failed": (
+        "Yangi backup tasdiqlanmadi (oxirgi 26 soat ichida muvaffaqiyatli backup kerak), "
+        "shuning uchun hech narsa o'chirilmadi. Backup servisini tekshiring."
+    ),
     "wipe.done": "O'chirish yakunlandi:",
     "wipe.line_ok": "- {name}: {count} ta",
     "wipe.line_fail": "- {name}: XATO (o'chirilmadi)",

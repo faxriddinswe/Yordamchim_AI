@@ -25,3 +25,11 @@ backups
 tests
 docs
 *.md
+*.age
+age-key*
+age-backup-key*
+*identity*.txt
+id.txt
+restored.db*
+*.before-restore
+backup-status

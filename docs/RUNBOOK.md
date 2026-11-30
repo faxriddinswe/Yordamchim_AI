@@ -84,7 +84,10 @@ mkdir -p backups && sudo chown 10001:10001 backups   # konteyner uid 10001
 docker compose up -d --build backup
 docker compose logs backup                            # "yozildi daily/app-....db.age"
 ```
-`BACKUP_HOST_DIR` bilan boshqa papka berish mumkin (u ham uid 10001 yozadigan bo'lsin). Backup fayllari shifrlangani uchun 0644 (rsync qilish oson). Servis salomatligi: `docker compose ps` (healthcheck: oxirgi muvaffaqiyatli backup < 26 soat). Muvaffaqiyatsizlikda alert YO'Q (ochiq xavf): haftada bir `ls -l backups/daily | tail -3` yoki `docker compose ps`ni tekshiring.
+`BACKUP_HOST_DIR` bilan boshqa papka berish mumkin (u ham uid 10001 yozadigan bo'lsin). Backup fayllari shifrlangani uchun 0644 (rsync qilish oson). Servis salomatligi: `docker compose ps` (healthcheck: oxirgi muvaffaqiyatli backup < 26 soat).
+Holat fayli: har muvaffaqiyatli backupdan keyin `backup` servisi `backup-status` volume'ga `backup_status.json` ({"v","at" UTC,"sha256_of_age_file"}; mazmunsiz) yozadi. Bot bu volume'ni `/backup-status` ga READ-ONLY ulaydi (backup papkasini ko'rmaydi). Bot undan ikki joyda foydalanadi: (1) `/wipe` tasdiqlanganda fayl yo'q/buzuq yoki `BACKUP_MAX_AGE_HOURS` (26) dan eski bo'lsa wipe RAD ETILADI (fail-closed); (2) kunlik maintenance (03:30 Toshkent) backup yangi emasligini ko'rsa owner'ga `backup.stale` alert yuboradi. Dev'da backup yo'q bo'lsa `BACKUP_REQUIRED_FOR_WIPE=false` (`.env.example`). Qaror: wipe qilingan ma'lumot shifrlangan backuplarda 8 haftagacha qoladi (wipe ogohlantirishida aytiladi).
+Tmpfs: ochiq snapshot backup konteyner tmpfs'iga (128m) yoziladi. DB (+WAL) sig'masa backup aniq xato bilan to'xtaydi (`tmpfs yetarli emas`) -> holat eskiradi -> alert. DB ~80 MB dan oshsa compose'da backup `tmpfs` size'ni oshiring (mem_limit ham).
+Backup konteyneri `network_mode: none` (tarmoqsiz); `docker compose exec backup ...` ishlaydi.
 Qo'lda hozir backup: `docker compose exec backup /opt/backup/backup.sh`.
 
 ### 7.3 Tashqi saqlash (tanlovni egasi qiladi; lokal papka server diski bilan birga yo'qolishi mumkin)
@@ -97,24 +100,29 @@ Fayllar shifrlangan, shuning uchun uchinchi tomon saqlashi xavfsiz (faqat maxfiy
 Tanlanmaguncha tashqi nusxa YO'Q.
 
 ### 7.4 Restore (jonli DB'ga tegmasdan tekshirish)
-Maxfiy kalit faylini parol menejeridan vaqtincha oling (`id.txt`, 0600). Repo ildizida (age va python3 kerak; yoki backup image ichida):
+Imkoni bo'lsa restore'ni SERVERDA emas, owner kompyuterida qiling (backup faylini `rsync` bilan oling): maxfiy kalit serverga tushmaydi. Yagona ishchi papka (faqat egasi o'qiydi):
 ```
-sh docker/backup/restore.sh backups/daily/app-<vaqt>.db.age id.txt /tmp/restored.db
+umask 077; mkdir -p ~/restore-work && cd ~/restore-work
+# maxfiy kalitni parol menejeridan id.txt ga qo'ying (0600)
+sh /repo/docker/backup/restore.sh /path/backups/daily/app-<vaqt>.db.age id.txt restored.db
 ```
-Chiqish: `integrity_check: ok`, `alembic_version` va jadvallar qator soni. Tekshirib bo'lgach `shred -u id.txt`.
+Chiqish: `integrity_check: ok`, `alembic_version` va jadvallar qator soni. Tekshirib bo'lgach DARHOL: `shred -u id.txt` (agar 7.5 ga o'tmasangiz, `shred -u restored.db` ham). `restored.db` ochiq (shifrlanmagan) DB: kerak bo'lmaganda qoldirmang.
 
 ### 7.5 Haqiqiy tiklash (jonli DB almashtirish, faqat egasi qaroriga ko'ra)
+7.4 dagi papkada (`~/restore-work/restored.db`; serverda bo'lsa o'sha `umask 077` papka):
 ```
 docker compose stop bot backup
-docker compose run --rm --no-deps -v $PWD/restored.db:/restore.db:ro --entrypoint sh bot -c \
+docker compose run --rm --no-deps -v "$PWD/restored.db:/restore.db:ro" --entrypoint sh bot -c \
   'cp /data/app.db /data/app.db.before-restore && rm -f /data/app.db-wal /data/app.db-shm && cp /restore.db /data/app.db'
 docker compose up -d bot backup      # entrypoint alembic upgrade head bajaradi (eski backup -> sxema yangilanadi)
+shred -u restored.db                 # ochiq nusxa darhol o'chiriladi
 ```
-`app.db.before-restore` qo'lda tekshirilgach o'chiriladi. Restore'dan keyin `docker compose logs bot` va botga `/start`.
+Restore'dan keyin `docker compose logs bot` va botga `/start`. `app.db.before-restore` ham ochiq (shifrlanmagan) DB: ishlayotganiga ishonch hosil qilgach, EN KO'PI BILAN 7 kun ichida o'chiring:
+`docker compose run --rm --no-deps --entrypoint sh bot -c 'rm -f /data/app.db.before-restore'` (kerak bo'lsa avval `shred -u`). Eslatma: `shred` zamonaviy FS/SSD'da kafolat bermaydi; shuning uchun asosiy himoya: diskni shifrlash (VPS hardening) va nusxalarni kam saqlash.
 
 ### 7.6 Sinov va yangilash
 - Avtomatik sinov: `sh scripts/test_backup_restore.sh` (vaqtincha kalit juftligi: alembic head DB -> backup -> shifr tekshiruvi -> noto'g'ri kalit rad -> maxfiy kalit recipient rad -> restore -> jadval/qator/alembic head mosligi -> retention). CI `check` job'ida ishlaydi. Production kaliti bilan haqiqiy restore mashqini egasi birinchi backup'dan keyin va keyin har chorakda qiladi (7.4).
-- age yangilash: `docker/backup/Dockerfile` da versiya URL'i va `--checksum=sha256:` (amd64/arm64). age rasmiy checksum fayli chiqarmaydi (faqat sigsum `.proof`), shuning uchun SHA256 yuklab olingan arxivdan hisoblanadi: `curl -sLO <url>; sha256sum <fayl>`. Qo'lda yoki reliz sahifasidan taqqoslang.
+- age yangilash (`.github/workflows/ci.yml` backup sinovidagi age URL/SHA256 bilan BIR XIL versiya bo'lsin, ikkalasini birga yangilang): `docker/backup/Dockerfile` da versiya URL'i va `--checksum=sha256:` (amd64/arm64). age rasmiy checksum fayli chiqarmaydi (faqat sigsum `.proof`), shuning uchun SHA256 yuklab olingan arxivdan hisoblanadi: `curl -sLO <url>; sha256sum <fayl>`. Qo'lda yoki reliz sahifasidan taqqoslang.
 
 ## 8. Maxfiylik tekshiruvi (CI)
 CI `secrets` job'i gitleaks'ni to'liq tarixda ishga tushiradi (`.gitleaks.toml`). Lokal: `gitleaks detect --redact`. Yolg'on-ijobiy bo'lsa allowlist'ga faqat aniq yo'l/qiymat qo'shing.

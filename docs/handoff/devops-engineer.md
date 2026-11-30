@@ -89,3 +89,33 @@ RUNBOOK 7.1-7.5. Qisqa: `age-keygen` (o'z kompyuteringizda) -> maxfiy kalitni pa
 5. Backup servisi bot volume'iga rw ulanadi (WAL `-shm` uchun); faqat o'qiydi. Shifrlangan fayllar 0644.
 6. Backup muvaffaqiyatsizligida Telegram alert yo'q (faqat healthcheck/log). Tashqi (off-host) nusxa egasi tanlamaguncha YO'Q. Haftalik Telegram document app tomonida, qilinmagan.
 7. Hali qilinmagan: deploy/rollback skriptlari, VPS hardening, pre-commit gitleaks.
+
+---
+
+# Faza 2 (security-reviewer: P2-M2, P2-L3/L4/L5, Info) — 2026-11-30
+Production'ga deploy QILINMADI.
+
+## P2-M2: /wipe oldidan backup yangiligi (fail-closed)
+- `docker/backup/backup.sh`: muvaffaqiyatli shifrlashdan keyin `$BACKUP_STATUS_DIR/backup_status.json` (atomik) = `{"v":1,"at":ISO-UTC,"sha256_of_age_file":hex}` (mazmunsiz). Holat papkasi yozilmasa backup xato bilan tugaydi.
+- Compose: yangi named volume `backup-status`: backup rw (`/backup-status`), bot `:ro`. Bot backup papkasini ko'rmaydi. Ikkala Dockerfile'da `/backup-status` uid 10001 egaligida (volume egaligi shundan ko'chadi).
+- `app/core/backup_status.py`: `BackupStatus(path, max_age).check(clock) -> Freshness.FRESH|STALE|MISSING` (yo'q/buzuq/tz'siz/kelajakdagi vaqt = MISSING), `wipe_hook(clock)` (yangi bo'lmasa `BackupNotFresh`), `alert_if_unhealthy`.
+- `app/main.py`: `WipeFlow(..., backup=backup_status.wipe_hook(clock))` (WipeFlow o'zgarmadi: hook xatosi -> `wipe.backup_failed`, hech narsa o'chmaydi).
+- Sozlamalar (`app/core/config.py`, `.env.example`): `BACKUP_REQUIRED_FOR_WIPE` (default true; dev'da false -> hook ham alert ham yo'q), `BACKUP_MAX_AGE_HOURS` (26), `BACKUP_STATUS_PATH`.
+- i18n: `wipe.warn` ga "oxirgi 24 soatgacha ma'lumot backupda yo'q bo'lishi" va "backuplarda 8 haftagacha qoladi" qo'shildi; `wipe.backup_failed` matni yangilandi.
+
+## P2-L3 / L4 / L5 / Info
+- L3: `app/wiring.py` `start_scheduler(..., backup_status=)` kunlik maintenance'ga `backup_status` vazifasini ulaydi: stale/missing bo'lsa `Alerter.notify_owner("backup.stale", ...)`. `backup.sh` tmpfs oldindan tekshiruvi (DB+WAL hajmi vs `df`): sig'masa `tmpfs yetarli emas` xatosi.
+- L4: backup servisi `network_mode: none`.
+- L5: RUNBOOK 7.2 (holat fayli, alert, tmpfs), 7.4/7.5 (yagona `umask 077` papka, `shred -u restored.db`, `before-restore` 7 kun ichida o'chirish, restore'ni owner kompyuterida qilish tavsiyasi), 7.6.
+- Info: `.dockerignore` ga age kalit naqshlari; CI backup sinovida age v1.3.2 SHA256 bilan pinlandi (Dockerfile bilan bir xil; yangilash RUNBOOK 7.6).
+
+## Testlar
+`tests/test_backup_status.py` (fresh/stale/missing/corrupt/future, hook, alert, wipe rad etilishi va ruxsat); `scripts/test_backup_restore.sh` kengaytirildi (holat fayli sha/vaqt, holat papkasi yo'q, tmpfs yetarli emas) — PASS. ruff/mypy/pytest yashil.
+
+## # VERIFY / ochiq xavflar
+1. `docker compose up` bilan `backup-status` volume egaligi (uid 10001) va `network_mode: none` + `docker compose exec backup` real Docker'da sinalmadi (faqat `compose config`); birinchi deploy'da tekshiring (`docker compose exec bot ls -l /backup-status`).
+2. `BACKUP_FAKE_FREE_KB` backup.sh'da faqat sinov uchun; prod env'ga qo'ymang.
+3. Alert kunlik (03:30 Toshkent maintenance) — backup yiqilgandan keyin 24-48 soatgacha kechikishi mumkin; wipe esa darhol rad etiladi.
+4. Wipe kodi 5 daqiqalik tasdiqdan KEYIN tekshiriladi (backup eski bo'lsa foydalanuvchi qayta urinadi); `/wipe` boshida oldindan tekshiruv qo'shilmadi (WipeFlow.start o'zgartirilmadi).
+5. Backup'dagi wipe qilingan ma'lumot 8 hafta qoladi (qabul qilingan, ogohlantirishda aytiladi).
+6. `shred` SSD/COW fayl tizimlarida kafolat bermaydi (RUNBOOK'da eslatilgan).

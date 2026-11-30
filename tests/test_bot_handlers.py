@@ -295,7 +295,7 @@ async def test_wipe_backup_failure_blocks(
         await hh.press(first_cb(hh.sent.answers[-1][1], 0))
         code = hh.sent.edits[-1][0].split("WIPE ")[1].strip()
         await hh.say(f"WIPE {code}")
-        assert "Zaxira" in hh.sent.texts[-1]
+        assert "hech narsa o'chirilmadi" in hh.sent.texts[-1]
         assert len(await hh.notes.list_recent(ctx.user_id)) == 1
 
 
