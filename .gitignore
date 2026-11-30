@@ -33,3 +33,9 @@ backups/
 
 # Local Claude Code state
 .claude/settings.local.json
+
+# age backup / kalitlar
+*.age
+age-key*.txt
+key.txt
+keys.txt

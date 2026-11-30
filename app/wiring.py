@@ -1,0 +1,161 @@
+"""Scheduler + eslatmalar + hisobotlar kompozitsiya ildizi (main.py'dan chaqiriladi)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+from dataclasses import dataclass
+
+from aiogram import Bot
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.alerts import Alerter
+from app.core.clock import Clock
+from app.core.config import Settings
+from app.core.context import UserContext
+from app.core.health import HealthService
+from app.llm import purge_expired_llm_cache
+from app.llm.client import DisabledLLM, LLMClient
+from app.modules.reminders.api import FireProcessor, ReminderParser, ReminderService
+from app.modules.reminders.jobs import purge_old_reminders
+from app.modules.reports.api import (
+    AiohttpJsonFetcher,
+    ReportBuilder,
+    ReportRunner,
+    ReportSettings,
+    TodayRemindersSection,
+    TomorrowRemindersSection,
+    UnfinishedRemindersSection,
+    WeatherSection,
+    WeatherService,
+    register_report_jobs,
+)
+from app.scheduler.heartbeat import HeartbeatStore, format_restart_message
+from app.scheduler.loop import Scheduler
+from app.scheduler.maintenance import (
+    Maintenance,
+    core_tasks,
+    ensure_maintenance_job,
+    register_maintenance_job,
+)
+from app.scheduler.registry import JobRegistry
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class SchedulerRuntime:
+    scheduler: Scheduler
+    task: asyncio.Task[None]
+    heartbeat: HeartbeatStore
+    alerts: Alerter
+    reminders: ReminderService
+    report_settings: ReportSettings
+    report_builder: ReportBuilder
+    maintenance: Maintenance
+    fetcher: AiohttpJsonFetcher
+
+    async def stop(self) -> None:
+        """Toza to'xtatish: loop to'xtaydi, heartbeat 'clean' deb belgilanadi."""
+        self.scheduler.stop()
+        try:
+            await asyncio.wait_for(self.task, timeout=10)
+        except (TimeoutError, asyncio.CancelledError):
+            self.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.task
+        try:
+            await self.heartbeat.mark_clean_shutdown()
+        except Exception as exc:
+            log.warning(
+                "heartbeat_clean_failed",
+                extra={"event": "heartbeat.fail", "error_type": type(exc).__name__},
+            )
+        await self.fetcher.close()
+
+
+async def start_scheduler(
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+    clock: Clock,
+    ctx: UserContext,
+    bot: Bot,
+    llm: LLMClient,
+    health: HealthService,
+) -> SchedulerRuntime:
+    from app.bot.scheduler_notifier import TelegramNotifier
+
+    notifier = TelegramNotifier(bot)
+
+    async def send_owner(text: str) -> None:
+        await notifier.send_text(ctx.telegram_user_id, text)
+
+    alerts = Alerter(send_owner, clock)
+    heartbeat = HeartbeatStore(session_factory, clock, ctx.user_id)
+    crash = await heartbeat.startup_check()
+    if crash is not None:
+        await alerts.notify_owner("app.restart", format_restart_message(crash, ctx.tz), force=True)
+
+    registry = JobRegistry()
+    scheduler = Scheduler(
+        session_factory,
+        clock,
+        registry,
+        tick_seconds=settings.scheduler_tick_seconds,
+        alerts=alerts,
+        on_tick=heartbeat.beat,
+    )
+
+    # --- eslatmalar ---
+    parser = ReminderParser(None if isinstance(llm, DisabledLLM) else llm)
+    reminders = ReminderService(session_factory, clock, parser)
+    fires = FireProcessor(session_factory, clock, notifier, alerts)
+    scheduler.register_poller("reminders", fires.process_due)
+
+    # --- hisobotlar ---
+    fetcher = AiohttpJsonFetcher()
+    report_settings = ReportSettings(session_factory, clock, scheduler.repo)
+    builder = ReportBuilder()
+    builder.register(
+        WeatherSection(WeatherService(session_factory, clock, fetcher), report_settings)
+    )
+    builder.register(TodayRemindersSection(reminders))
+    builder.register(UnfinishedRemindersSection(reminders))
+    builder.register(TomorrowRemindersSection(reminders))
+    register_report_jobs(registry, ReportRunner(session_factory, clock, builder, notifier))
+    await report_settings.ensure_jobs(ctx)
+
+    # --- retention ---
+    maintenance = Maintenance()
+    for name, fn in core_tasks(session_factory, clock, scheduler.repo).items():
+        maintenance.register(name, fn)
+
+    async def llm_cache() -> int:
+        return await purge_expired_llm_cache(session_factory, clock)
+
+    async def old_reminders() -> int:
+        return await purge_old_reminders(session_factory, clock)
+
+    maintenance.register("llm_cache", llm_cache)
+    maintenance.register("reminders", old_reminders)
+    register_maintenance_job(registry, maintenance)
+    await ensure_maintenance_job(scheduler.repo, clock, ctx)
+
+    # VERIFY: SIGTERM (docker stop) toza to'xtatishni ishga tushirmaydi (signal handler yo'q)
+    # => keyingi startda "crash" xabari. Real Telegram bilan sinalmagan (egasi /start yozgan
+    # bo'lishi kerak).
+    task = asyncio.create_task(scheduler.run(), name="scheduler")
+    # /health: oxirgi tick yoshi < 120s (birinchi tick ishga tushgach)
+    health.register("scheduler", scheduler.health_check(max_age_seconds=120))
+    return SchedulerRuntime(
+        scheduler,
+        task,
+        heartbeat,
+        alerts,
+        reminders,
+        report_settings,
+        builder,
+        maintenance,
+        fetcher,
+    )

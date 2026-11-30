@@ -39,8 +39,22 @@ class TaskSpec:
 
 _SPECS = (
     TaskSpec(TaskName.INTENT_CLASSIFY, Tier.CHEAP, 100, s.IntentOutput, critical=True),
-    TaskSpec(TaskName.REMINDER_PARSE, Tier.CHEAP, 200, s.ReminderOutput, critical=True),
-    TaskSpec(TaskName.FINANCE_PARSE, Tier.CHEAP, 200, s.FinanceOutput, critical=True),
+    TaskSpec(
+        TaskName.REMINDER_PARSE,
+        Tier.CHEAP,
+        200,
+        s.ReminderOutput,
+        critical=True,
+        prompt_version="v2",
+    ),
+    TaskSpec(
+        TaskName.FINANCE_PARSE,
+        Tier.CHEAP,
+        200,
+        s.FinanceOutput,
+        critical=True,
+        prompt_version="v2",
+    ),
     TaskSpec(
         TaskName.EMAIL_CLASSIFY_SUMMARIZE,
         Tier.CHEAP,

@@ -52,3 +52,40 @@ Sana: 2026-11-30. Production'ga deploy QILINMADI. `app/` ga tegilmadi.
 2. `gitleaks-action` o'rniga binar ishlatilgani; action litsenziya talabi (tashkilot hisoblari) # VERIFY, hozir kerak emas.
 3. `docker compose config/up` `.env` yo'qligi sababli lokal ishga tushirilmadi; compose YAML parse tekshirildi, tmpfs bilan `docker run` sinovi o'tdi.
 4. Oldingi ochiq bandlar (HEALTHCHECK chuqurligi, matplotlib `MPLCONFIGDIR`, swap, Postgres override) o'zgarishsiz. Qolgan devops ishlari: age backup/restore (Phase 8), deploy/rollback skriptlari, VPS hardening, pre-commit gitleaks.
+
+---
+
+# Yangilanish: shifrlangan backup + restore (age), Phase 8 dan oldinga surildi
+
+Sana: 2026-11-30. Production'ga deploy QILINMADI. `app/` ga tegilmadi.
+
+## Nima qilindi
+| Fayl | Mazmun |
+|---|---|
+| `docker/backup/Dockerfile` | python:3.12-slim (digest bot bilan bir xil) + rasmiy age v1.3.2 binari (amd64/arm64), `ADD --checksum=sha256:` bilan pinlangan, uid 10001 |
+| `docker/backup/snapshot.py` | `sqlite3.Connection.backup` (stdlib) -> `journal_mode=DELETE` -> `integrity_check`, 0600 |
+| `docker/backup/backup.sh` | snapshot (tmpfs) -> `age -r $BACKUP_AGE_RECIPIENT` -> `daily/app-<UTC>.db.age` (.part -> mv), yakshanba nusxasi `weekly/`, retention 14 kunlik + 8 haftalik. Maxfiy kalitni recipient sifatida rad etadi |
+| `docker/backup/loop.sh` | kunlik jadval (`BACKUP_AT_UTC`, std 22:30 UTC = 03:30 Toshkent), startda ham bir marta, xato loop'ni to'xtatmaydi, healthcheck (`/tmp/last_ok` < 26 soat) |
+| `docker/backup/restore.sh` | deshifrlash + integrity_check + alembic_version (aynan 1 qator) + jadval qator soni; jonli DB'ga tegmaydi, mavjud faylni bosmaydi |
+| `scripts/test_backup_restore.sh` | to'liq sinov (vaqtincha age juftligi): alembic head DB (WAL) -> backup x2 (retention=1) -> shifr tekshiruvi -> noto'g'ri kalit rad -> maxfiy recipient rad -> restore -> jadval/qator/alembic head mosligi |
+| `docker-compose.yml` | `backup` servisi: `bot-data:/data` + `${BACKUP_HOST_DIR:-./backups}:/backups`, read_only, cap_drop ALL, 128m, tmpfs /tmp |
+| `.env.example`, `.gitignore` | `BACKUP_*` o'zgaruvchilar; `*.age`, `age-key*.txt` qo'shildi (`backups/`, `*.enc`, `*.key` allaqachon bor) |
+| `.github/workflows/ci.yml` | `check` job: apt age + `scripts/test_backup_restore.sh`; `docker` job: backup image build, age versiyasi, uid |
+| `docs/RUNBOOK.md` | 7-bo'lim: age-keygen qadamlari, parol menejeri, yoqish, tashqi saqlash variantlari (rsync pull tavsiya, rclone, Telegram), restore, haqiqiy tiklash, yangilash |
+
+## Qanday ishlatish
+RUNBOOK 7.1-7.5. Qisqa: `age-keygen` (o'z kompyuteringizda) -> maxfiy kalitni parol menejeriga -> `BACKUP_AGE_RECIPIENT=age1...` `.env` ga -> `mkdir backups && sudo chown 10001:10001 backups` -> `docker compose up -d --build backup`.
+
+## Tekshirildi
+- `sh scripts/test_backup_restore.sh`: PASS (15 jadval, alembic head 0003, qatorlar mos, retention, noto'g'ri kalit rad). Lokal age 1.2.1.
+- Backup image build (age v1.3.2 checksum bilan), konteynerda `--user 10001 --read-only --cap-drop ALL --tmpfs /tmp noexec` ostida backup.sh ishladi; fayl keyin host'da restore.sh bilan ochildi.
+- `docker compose config` `.env` yo'qligi sababli to'liq tekshirilmadi.
+
+## # VERIFY / ochiq xavflar
+1. BLOKER (mening hududim emas): `migrations/versions/` da `0002` yo'q, `20261130_0003_notes.py` `down_revision='0002'`; hozir `alembic upgrade head` `KeyError: '0002'` beradi, shu sabab sinov skripti oxirgi marta FAIL ("alembic upgrade"). Ilgari vaqtincha `TMPSTUB_0002.py` turgan paytda PASS bo'lgan. Backend-core 0002 ni qaytarsin, so'ng skriptni qayta yurgizing.
+2. age rasmiy checksum fayli chiqarmaydi (faqat sigsum `.proof`): SHA256 yuklab olingan arxivdan hisoblab pinlangan (TOFU), `.proof` tekshirilmadi # VERIFY.
+3. `docker run` ostida `docker compose up backup` end-to-end (loop.sh jadvali, healthcheck, bind mount + uid 10001 ruxsati) ishga tushirilmadi; RUNBOOK 7.5 (jonli tiklash buyrug'i) ishga tushirilmadi # VERIFY.
+4. `BACKUP_AGE_RECIPIENT` majburiy: `.env`da yo'q bo'lsa butun `docker compose` (bot ham) xato beradi. Ataylab; dev uchun yoqmasa, `profiles: [backup]` ga o'tkazish mumkin (egasi tanlaydi).
+5. Backup servisi bot volume'iga rw ulanadi (WAL `-shm` uchun); faqat o'qiydi. Shifrlangan fayllar 0644.
+6. Backup muvaffaqiyatsizligida Telegram alert yo'q (faqat healthcheck/log). Tashqi (off-host) nusxa egasi tanlamaguncha YO'Q. Haftalik Telegram document app tomonida, qilinmagan.
+7. Hali qilinmagan: deploy/rollback skriptlari, VPS hardening, pre-commit gitleaks.

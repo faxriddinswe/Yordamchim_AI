@@ -36,6 +36,10 @@ jobs:
         run: uv run mypy
       - name: pytest
         run: uv run pytest -q --cov=app/core --cov-report=term-missing --cov-fail-under=80
+      - name: backup -> age -> restore sinovi
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq age
+          sh scripts/test_backup_restore.sh
 
   audit:
     runs-on: ubuntu-24.04
@@ -104,3 +108,8 @@ jobs:
           test "$(docker run --rm --entrypoint id yordamchim:ci -u)" = "10001"
           out=$(docker run --rm -e DATABASE_URL=sqlite+aiosqlite:////data/app.db yordamchim:ci 2>&1) && exit 1
           echo "$out" | tail -5
+      - name: Backup image (age binari SHA256 bilan) build va age versiyasi
+        run: |
+          docker build -q -f docker/backup/Dockerfile -t yordamchim-backup:ci .
+          docker run --rm --entrypoint age yordamchim-backup:ci --version
+          test "$(docker run --rm --entrypoint id yordamchim-backup:ci -u)" = "10001"

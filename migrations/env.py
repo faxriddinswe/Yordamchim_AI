@@ -36,6 +36,13 @@ def _render_item(type_: str, obj: Any, autogen_context: AutogenContext) -> str |
     return False
 
 
+def _include_object(
+    obj: Any, name: str | None, type_: str, reflected: bool, compare_to: Any
+) -> bool:
+    """FTS5 virtual jadval va uning shadow jadvallari (notes_fts*) autogenerate'dan chiqariladi."""
+    return not (type_ == "table" and name is not None and name.startswith("notes_fts"))
+
+
 def _configure(connection: Connection | None = None, url: str | None = None) -> None:
     context.configure(
         connection=connection,
@@ -44,6 +51,7 @@ def _configure(connection: Connection | None = None, url: str | None = None) -> 
         render_as_batch=True,  # SQLite ALTER cheklovi
         compare_type=True,
         render_item=_render_item,
+        include_object=_include_object,
         literal_binds=connection is None,
         dialect_opts={"paramstyle": "named"} if connection is None else None,
     )

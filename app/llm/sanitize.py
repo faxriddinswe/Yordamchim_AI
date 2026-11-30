@@ -15,19 +15,31 @@ Maskalanadi:
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
 MASK = "[REDACTED]"
+_MAX_CODE_DIGITS = 8
 
-_PAN_RE = re.compile(r"(?<![\d])\d(?:[ \-]?\d){12,18}(?![\d])")
-_KW = r"(?:kod|code|код|otp|pin|пин|cvv2?|cvc2?)"
-# kalit so'z (+ qo'shimcha qo'shimcha: kodi, code, коде) + <=25 raqamsiz belgi + 3-8 raqamli kod
-_OTP_FWD_RE = re.compile(rf"(?i)(\b{_KW}\w*[^\d\n]{{0,25}}?)\b\d{{3,8}}\b")
-# "123456 - tasdiqlash kodi", "123456 is your verification code"
-_OTP_BACK_RE = re.compile(
-    r"(?i)\b\d{4,8}\b(?=[^\d\n]{0,25}"
-    r"(?:tasdiqlash|verification|confirmation|подтвержден|одноразов|sms[- ]?kod|otp))"
+_SEP = r"[ \-\u00a0]"
+_PAN_RE = re.compile(rf"(?<![\d])\d(?:{_SEP}?\d){{12,18}}(?![\d])")
+_KW = (
+    r"(?:kod|code|код|otp|pin|пин|cvv2?|cvc2?|passcode"
+    r"|one[- ]?time[ \-]+(?:password|passcode|code|pin)"
+    r"|bir[ \-]?martalik[ \-]+(?:parol|kod)"
+    r"|одноразов\w*[ \-]+(?:пароль|код)"
+    r"|(?:parol|password|пароль))"
 )
+# kod: raqam guruhlari bo'shliq/tire/nbsp bilan ajratilgan ("77 88 99", "1234-5678")
+_CODE = rf"(?<!\*\*\*\* )\d+(?:{_SEP}+\d+)*"
+# kalit so'z (+ qo'shimcha: kodi, code, коде) + <=25 raqamsiz belgi (yangi qator ham) + kod
+_OTP_FWD_RE = re.compile(rf"(?i)(\b{_KW}\w*[^\d]{{0,25}}?)({_CODE})")
+# "123456 - tasdiqlash kodi", "123456 is your verification code", "123 456\nkod"
+_BACK_KW = (
+    r"(?:kod|code|код|otp|pin|пин|tasdiqlash|verification|confirmation"
+    r"|подтвержден|одноразов|one[- ]?time|bir[ \-]?martalik|sms[- ]?kod|parol|password)"
+)
+_OTP_BACK_RE = re.compile(rf"(?i)(?<!\d)({_CODE})(?=[^\d.!?]{{0,30}}{_BACK_KW})")
 _PASSWORD_RE = re.compile(
     r"(?i)(\b(?:parol|пароль|пароля|password|passwd|pwd|passcode|secret|token|токен)\w*\s*[:=]\s*)\S+"
 )
@@ -52,9 +64,31 @@ def luhn_valid(digits: str) -> bool:
     return total % 10 == 0
 
 
+def _ascii_digits(text: str) -> str:
+    """To'liq kenglikdagi va boshqa Unicode raqamlarni ASCII'ga (maskalash o'tib ketmasin)."""
+    if text.isascii():
+        return text
+    return re.sub(r"\d", lambda m: str(unicodedata.digit(m.group())), text)
+
+
+def _mask_code_run(token: str, min_digits: int) -> str:
+    """Raqam guruhlaridan 8 raqamgacha prefiksni maskalaydi (kamida `min_digits` bo'lsa)."""
+    parts = re.split(rf"({_SEP}+)", token)
+    total = 0
+    used = 0
+    for i in range(0, len(parts), 2):
+        if total + len(parts[i]) > _MAX_CODE_DIGITS:
+            break
+        total += len(parts[i])
+        used = i + 1
+    if total < min_digits:
+        return token
+    return MASK + "".join(parts[used:])
+
+
 def mask_pan(text: str) -> str:
     def repl(m: re.Match[str]) -> str:
-        digits = re.sub(r"[ \-]", "", m.group(0))
+        digits = re.sub(_SEP, "", m.group(0))
         if 13 <= len(digits) <= 19 and luhn_valid(digits):
             return f"**** {digits[-4:]}"
         return m.group(0)
@@ -63,9 +97,9 @@ def mask_pan(text: str) -> str:
 
 
 def mask_text(text: str) -> str:
-    text = mask_pan(text)
-    text = _OTP_FWD_RE.sub(lambda m: m.group(1) + MASK, text)
-    text = _OTP_BACK_RE.sub(MASK, text)
+    text = mask_pan(_ascii_digits(text))
+    text = _OTP_FWD_RE.sub(lambda m: m.group(1) + _mask_code_run(m.group(2), 3), text)
+    text = _OTP_BACK_RE.sub(lambda m: _mask_code_run(m.group(1), 4), text)
     text = _PASSWORD_RE.sub(lambda m: m.group(1) + MASK, text)
     for rx in _KEY_PATTERNS:
         text = rx.sub(MASK, text)

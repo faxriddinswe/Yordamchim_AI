@@ -87,3 +87,68 @@ Yangi/o'zgargan testlar: `tests/test_llm_security.py` (36 ta), `test_llm_service
 - `maybe_billed` (4xx bepul, qolgani haq olinishi mumkin) provayder shartlaridan tasdiqlanmagan faraz (# VERIFY).
 - Anthropic 1 soatlik cache yozish 2x; `cache_control` yoqilganda `cache_write_multiplier` ni qayta ko'ring.
 - Rate-limit/rezerv jarayon xotirasida (bitta process faraz).
+
+---
+
+## Faza 2 (2026-11-30): parserlar, baholash to'plami, sanitizer qoldig'i
+
+### Tuzatishlar
+| Topilma | Qilingan |
+|---|---|
+| N-3 | `service._safe_loc`: repair xabaridagi `loc` elementlari `[A-Za-z0-9_]{1,40}` ga mos kelmasa `<key>` ga almashadi (int indekslar saqlanadi). Test: model o'ylab topgan kalit na repair so'rovida, na `InvalidLLMOutput` xabarida chiqmaydi. |
+| M-4 qoldig'i | `sanitize.py`: (1) Unicode raqamlar (to'liq kenglik, arab-hind) ASCII'ga o'tkaziladi; (2) kod = bo'shliq/tire/nbsp bilan bo'lingan guruhlar (`77 88 99`, `1234-5678`), jami 3-8 raqam (8 dan uzun yagona guruh kod emas deb qoldiriladi, masalan telefon); (3) yangi qator kalit so'z va kod orasida ruxsat; (4) kalit so'zlar: `one-time password/code`, `bir martalik parol/kod`, `одноразовый пароль/код`, `passcode`, `parol`; (5) KOD OLDIN, kalit so'z KEYIN (<=30 belgi, `.!?` yo'q): `123 456 is your verification code`, `987654\nkod`. Karta maskasi `**** 1111` OTP naqshi bilan qayta maskalanmaydi. 15 variant + 7 "maskalanmasligi kerak" test. |
+| N-5 | O'zgarmadi: `sensitive` maydoni Gmail fazasida `EmailItemIn/EmailBatchInput` ga qo'shiladi (Gmail adapteri bilan). reminder/finance kirishida bu maydon kerak emas (sanitize baribir ishlaydi). |
+
+### SXEMA O'ZGARISHI (prompt v2, `app/llm/schemas/tasks.py`; kesh kaliti yangilanadi)
+**Kirish `ReminderInput`**: `text`, `now_local` ("YYYY-MM-DDTHH:MM"), `weekday` (YANGI, ixtiyoriy), `tz`. Tavsiya: `ReminderInput.from_local(text, now_local_dt, tz)` hafta kunini o'zi hisoblaydi (LLM kunni xato hisoblamasin).
+
+**Chiqish `ReminderOutput`** (eskisi: text, due_local, recurrence, confidence):
+| Maydon | Ma'no |
+|---|---|
+| `text` | nima haqida (vaqt so'zlarisiz) |
+| `due_local` | NAIVE mahalliy datetime yoki `None` (vaqt yo'q: foydalanuvchidan so'rang) |
+| `time_specified` (YANGI) | `False`: faqat sana aytilgan, `due_local` soati 09:00 qo'yilgan; kod soatni so'rashi/09:00 ni qabul qilishi mumkin |
+| `tz` (YANGI) | IANA nomi (validatsiya qilinadi); `out.due_utc()` -> aware UTC (sof kod) |
+| `recurrence` | `daily/weekly/monthly/yearly | None` (o'zgarmagan) |
+| `recurrence_interval` (YANGI) | har N-chi (1..365); `recurrence=None` bo'lsa 1 |
+| `recurrence_weekdays` (YANGI) | `["mon".."sun"]`, faqat `weekly`; aks holda `[]` |
+| `confidence` | < 0.8 bo'lsa tasdiq so'rang (ARCHITECTURE.md) |
+Sxema validatorlari: `recurrence=None` => interval=1 va weekdays=[]; `recurrence` bor => `due_local` bor (BIRINCHI hodisa); weekdays => faqat weekly. Buzilsa service repair retry qiladi. `due_local` o'tmishda emasligi/DST va `time_specified=False` siyosati scheduler-reminders egasida (LLM tekshirmaydi).
+
+**Chiqish `FinanceOutput`** (eskisi: kind, amount, currency, category, note, confidence):
+| Maydon | Ma'no |
+|---|---|
+| `amount` | XOM raqam satr, ko'paytirgichsiz ("5" `5 mln` uchun, "2.5", "12.50"); regex `^\d{1,12}(\.\d{1,6})?$`; `"0"` = summa topilmadi (confidence ~0) |
+| `multiplier` (YANGI) | `none/thousand/million/billion` (ming/k/тыс, mln/млн, mlrd) |
+| `currency` | `UZS/USD/EUR/RUB` (sukut UZS) |
+| `kind`, `category`, `note`, `confidence` | o'zgarmagan |
+Konvertatsiya KOD'da: `out.total()` (Decimal, asosiy birlikda) va `out.total_minor()` (x100, yarim yuqoriga; 4 valyuta uchun). Finance egasi `amount` ni to'g'ridan-to'g'ri minor deb OLMASIN; `total_minor() == 0` yoki `confidence < 0.8` bo'lsa Confirm/Edit.
+`app/llm/tasks.py`: ikkala task `prompt_version="v2"` (fayllar `reminder_parse.v2.md`, `finance_parse.v2.md`; v1 fayllar o'chirildi). Few-shot misollar promptda; kirish matni ishonchsiz deb belgilangan, asbob yo'q.
+
+### Baholash to'plami (`tests/eval/`)
+| Fayl | Mazmun |
+|---|---|
+| `cases.py` | 39 reminder + 40 finance misol (uz lotin, uz kirill, ru, en; prompt-injection misollari, summa yo'q, takrorlanish, faqat sana, vaqt yo'q). Reminder "hozir" = 2026-12-01 Tue 14:00 Asia/Tashkent. |
+| `scoring.py` | Qat'iy maydonlar: reminder `due`, `time_specified`, `recurrence(+interval+weekdays)`; finance `kind`, `total` (multiplier bilan), `currency`. Yumshoq (exact'ga kirmaydi): `text` kalit so'zi, `tz`. `Report.render()/summary()` |
+| `harness.py` | `run_reminder/run_finance(llm, user_id, model, counter, cases)`; `oracle_provider()` = ideal model (FakeProvider) |
+| `run.py` | CLI |
+| `test_eval_structure.py` | Har doim ishlaydigan testlar: soni>=30, til qamrovi, kutilgan qiymatlar sxemaga mos, oracle bilan 100%, noto'g'ri model "jim xato" sifatida aniqlanadi, noto'g'ri JSON hisobga olinadi, CLI fake rejimi, `--live` kalitsiz SKIP |
+
+Ishlatish:
+```
+python -m tests.eval.run                       # fake (bepul, tuzilma)
+python -m tests.eval.run --live                # LLM_PROVIDER + kalit (.env/env); kalit yo'q => SKIP, exit 0
+python -m tests.eval.run --live --task finance --limit 10 --max-usd 0.10 --json out.json
+```
+`--live`: vaqtinchalik SQLite (haqiqiy bazaga tegmaydi), taxminiy narx oldindan chop etiladi (`--max-usd` dan oshsa to'xtaydi, exit 2), har chaqiruv `llm_usage` ga yoziladi, oxirida haqiqiy jami narx va task bo'yicha token/narx hisobotda. 20/daq limitiga tushsa kutib davom etadi. Provayderga faqat sintetik misol matnlari ketadi.
+
+Hisobot formati: `schema valid %`, `exact %`, maydon bo'yicha %, til bo'yicha exact %, "silent errors" (noto'g'ri lekin confidence >= 0.8: foydalanuvchiga tasdiqsiz o'tadigan xatolar, eng muhim ko'rsatkich), har xato uchun kutilgan/olingan farq, token va USD. Maqsad (taklif): exact >= 90%, silent errors <= 2 ta/to'plam; bajarilmasa prompt/model tuzatiladi (qoidaviy parser birinchi qatlam, LLM faqat past ishonchda).
+
+Tekshiruv: ruff, ruff format, mypy strict (`app/llm`, `tests/eval`, `tests/test_llm_phase2.py`) yashil; to'liq pytest 265 yashil, 4 tasi `KeyError: '0002'` (migratsiya zanjiri; boshqa agent hududi, men tegmadim).
+
+### Yangi # VERIFY / xavflar
+- Promptlar va sxema v2 real modelda SINALMAGAN (kalit yo'q): birinchi `--live` natijasi bilan o'lchang; aniqlik ko'rsatkichi hozircha faqat oracle (100%, bu faqat quvur sinovi).
+- Strict JSON Schema'da `list[enum]` (`recurrence_weekdays`), ichma-ich yo'q; provayderlar rad etsa schema.py'da tuzatiladi.
+- Eval taxminiy narxi kirish ~1 token/3 belgi, chiqish 120 token farazi; real narx `llm_usage`dan.
+- Sanitizer evristik: "kod/code" yonidagi 3-8 raqamli oddiy son maskalanadi (yolg'on musbat), 8 dan uzun guruh maskalanmaydi (telefon/hisob); bank/OTP xatlarini chaqiruvchi filtri baribir LLM'dan ushlab turishi shart.
+- `ruff` bo'yicha `app/core/alerts.py`, `app/scheduler/heartbeat.py`, `app/scheduler/*` E501/I001 boshqalar hududida (men ularni o'zgartirmadim).

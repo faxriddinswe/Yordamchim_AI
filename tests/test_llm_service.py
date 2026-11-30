@@ -218,6 +218,7 @@ FIN_OK = json.dumps(
     {
         "kind": "expense",
         "amount": "25000",
+        "multiplier": "none",
         "currency": "UZS",
         "category": "taksi",
         "note": None,

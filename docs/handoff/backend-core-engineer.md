@@ -71,3 +71,57 @@ Yangi migratsiya: `uv run alembic revision --autogenerate -m "..."` (DATABASE_UR
 - Boshqa Low'lar (L-2..L-6 llm, L-8/L-9 devops) mening hududimda emas.
 - # VERIFY: umumiy uzun-token regex'i yolg'on musbat berishi mumkin (>=32 belgili harf+raqam so'z, masalan sha256 hex log'ga tushsa maskalanadi) - ataylab.
 - Natija: ruff check/format, mypy strict toza; 129 test yashil; `app/core` coverage 96.8% (chegara 80%).
+
+
+# Faza 2: Qaydlar moduli (F5) + /wipe registry (2026-11-30)
+
+## Nima qilindi
+| Fayl | Mazmun |
+|---|---|
+| `app/modules/notes/models.py` | `Note(id, user_id, body, search_text, created_at, updated_at)`, `NoteTag(note_id, tag)`; `app/models.py` ga `notes_models` qo'shildi |
+| `migrations/versions/20261130_0003_notes.py` | `0003`, `down_revision="0002"`. Jadvallar + FTS5 `notes_fts` (`unicode61 remove_diacritics 2`, external content) + 3 trigger (ai/ad/au, 'delete' buyrug'i bilan). FTS qismi faqat SQLite. Downgrade triggerlar/FTS'ni ham olib tashlaydi |
+| `migrations/env.py` | `include_object`: `notes_fts*` (virtual + shadow jadvallar) autogenerate/`alembic check` dan chiqarildi |
+| `app/modules/notes/text.py` | `normalize_text` (NFC, casefold, apostroflar `' ` ´ ʻ ʼ ‘ ’ ′` OLIB TASHLANADI: "o'zbek"="oʻzbek"="ozbek"), `extract_note_text`, `extract_tags`, `split_query`, `build_fts_query` |
+| `app/modules/notes/repository.py`, `service.py` | DB va servis |
+| `app/core/wipe.py` | `WipeRegistry` |
+| `tests/test_notes.py` | 40+ test: kirill/lotin/apostrof/diakritik, in'ektsiya (20 payload), user izolyatsiyasi, teg, o'chirish, FTS sinxron (update/delete), log'da mazmun yo'q, migratsiya, wipe |
+
+DB_SCHEMA'dan chetlanish: FTS ustuni `body` emas, `search_text` (apostrof-normalizatsiya qilingan nusxa; external content shu ustundan o'qiydi). DB_SCHEMA.md ni solution-architect yangilasin.
+
+## Servis interfeysi (bot-ux uchun)
+`NotesService(session_factory, clock)`; hamma metod `user_id` oladi; natija `Note(id, body, tags, created_at[UTC])`.
+- `await save(user_id, body, *, tags=())` -> `Note`. `#teg` matndan avtomatik (kichik harf, max 10, 32 belgi). Bo'sh -> `ValidationFailed(code="note_empty")`, >4000 belgi -> `note_too_long`.
+- `await save_from_message(user_id, text)` -> `Note | None`. Qoida: prefiks `saqla|saqlash|сақла|сақлаш|сохрани|сохранить|save|qayd` + MAJBURIY `:` (yoki `：`) + bo'sh bo'lmagan matn; registr farqsiz, ko'p qatorli matn saqlanadi. `Saqla sut` (ikki nuqtasiz) saqlanMAYDI (None) - "saqlab qo'y" kabi oddiy gaplar tasodifan qayd bo'lmasin. None bo'lsa handler boshqa oqimga o'tadi.
+- `await search(user_id, query, *, limit=10, tag=None)` -> `list[Note]` (bm25 tartibi). So'zlar AND, oxirgisi prefiks; `#teg` so'rovda filtr; faqat teg bo'lsa tegli ro'yxat; bo'sh so'rov -> `[]`. Foydalanuvchi matni hech qachon FTS5 sintaksisi emas: faqat `\w` so'zlar, har biri `"..."` ichida, bind parametr. `OR/AND/NOT/NEAR` oddiy so'z.
+- `list_recent(user_id, *, limit=10, offset=0, tag=None)`, `get(user_id, id)`, `tags(user_id) -> [(tag, count)]`, `delete(user_id, id) -> bool`, `delete_all(user_id) -> int`.
+- Vaqtni ko'rsatishda `app.core.tz` bilan `users.tz` ga o'tkazing.
+- Log: faqat `note_saved/note_deleted/notes_wiped` + id/soni; matn, so'rov, teg nomlari yo'q (testlangan).
+
+## /wipe registry (`app/core/wipe.py`)
+`WipeRegistry.register(name, async fn(user_id) -> int)`, `.names`, `await .wipe(user_id, only=None) -> WipeReport(deleted, failed, ok)`. Noma'lum nom -> `ValidationFailed`; bitta modul xatosi qolganlarini to'xtatmaydi (`failed[name]` = faqat istisno TURI). Funksiyalar idempotent bo'lsin. Oqim (ARCHITECTURE 8): tugma + "WIPE" -> backup (devops) -> `registry.wipe` -> `AuditRepository.add("wipe", entity=",".join(names))`.
+Ulash (main.py'ga men tegmadim: parallel agentlar o'zgartirmoqda; ulash 5 qator):
+```python
+registry = WipeRegistry()
+notes = NotesService(session_factory, clock)
+notes.register_wipe(registry)  # "notes"
+
+
+async def _wipe_llm_cache(_uid: int) -> int:
+    return await llm_cache_store.clear()
+
+
+registry.register("llm_cache", _wipe_llm_cache)  # llm-engineer: store.clear() bor
+```
+Boshqa modullar (reminders, finance, gmail, ...) o'zi `registry.register(...)` qiladi. Eslatma: `llm_cache.clear()` user-scoped emas (hozir bitta owner).
+
+## Tekshiruv
+ruff (app/modules, app/core, tests, migrations), mypy strict toza; 216 test yashil; coverage app/core+app/modules 98%.
+`app/llm/sanitize.py:68` da ruff E501 bor (llm-engineer hududi, tegmadim).
+
+## # VERIFY / ochiq xavflar
+1. **Migratsiya zanjiri**: `0003.down_revision="0002"`, lekin `0002` (scheduler-reminders) fayli hali yo'q edi. Vaqtinchalik stub bilan zanjir (upgrade -> check -> downgrade base, single head) tekshirildi va stub O'CHIRILDI. Hozir `tests/test_migrations.py` va `test_migration_fts_objects` 0002 paydo bo'lguncha yiqiladi. 0002 qo'shilgach: `uv run pytest tests/test_migrations.py tests/test_notes.py`; revision id aynan `"0002"` va `down_revision="0001"` bo'lishi kerak, aks holda 0003 ni to'g'rilang.
+2. Kirill <-> lotin transliteratsiya qidiruvi YO'Q ("Тошкент" lotincha "toshkent" ni topmaydi). Kerak bo'lsa alohida qaror.
+3. `remove_diacritics 2` kirill harflarga ta'siri tekshirilmagan (ikki tomon bir xil normalizatsiya qilingani uchun mos keladi; `й`/`ё` bir xil ishlaydi).
+4. Postgres: qidiruv `DatabaseError` ko'taradi, FTS migratsiya qismi o'tkazib yuboriladi (tsvector keyingi faza, ADR-0005).
+5. Qayd mazmuni DB'da ochiq (shifrlanmagan); backup age bilan shifrlanadi (devops). Karta-ga o'xshash raqamlar qaydlarda maskalanmaydi (egasining erkin matni).
+6. Teg filtri bilan qidiruvda `limit` SQL ichida qo'llanadi (to'g'ri); katta bazada bm25 + `LIKE` yo'q, tezlik muammosi kutilmaydi.

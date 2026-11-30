@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, Router
@@ -32,6 +32,7 @@ from app.core.repositories import UserRepository
 from app.llm import BudgetGuard, LLMClient, build_llm
 from app.llm.client import DisabledLLM
 from app.llm.usage import UsageRecorder
+from app.wiring import SchedulerRuntime, start_scheduler
 
 log = logging.getLogger("app.main")
 
@@ -45,6 +46,7 @@ def build_dispatcher(
     llm: LLMClient | None = None,
     usage_recorder: UsageRecorder | None = None,
     budget_guard: BudgetGuard | None = None,
+    services: Mapping[str, object] | None = None,
 ) -> Dispatcher:
     # workflow_data: handlerlarga `health`, `commands` (va berilsa `llm`, `usage_recorder`,
     # `budget_guard`) nomi bilan inject qilinadi. Feature handlerlar shularni argument qilib oladi.
@@ -55,6 +57,8 @@ def build_dispatcher(
         data["usage_recorder"] = usage_recorder
     if budget_guard is not None:
         data["budget_guard"] = budget_guard
+    if services:
+        data.update(services)  # reminders, report_settings, ... (handlerlarga nomi bilan)
     dp = Dispatcher()
     dp.workflow_data.update(data)
     # aiogram o'zining UserContextMiddleware'ini (event_from_user) birinchi ulaydi; biznikini keyin.
@@ -82,6 +86,7 @@ async def run(settings: Settings) -> None:
         health.register("db", db_check(engine))
         runner: web.AppRunner | None = None
         bot: Bot | None = None
+        scheduler_rt: SchedulerRuntime | None = None
         try:
             runner = await start_health_server(health, settings.health_host, settings.health_port)
             bot = Bot(token=settings.telegram_bot_token.get_secret_value())
@@ -100,6 +105,10 @@ async def run(settings: Settings) -> None:
                 hard_cap_usd=settings.llm_hard_cap_usd,
                 llm_enabled=not isinstance(llm, DisabledLLM),
             )
+            await bot.set_my_commands(
+                registry.to_bot_commands({c.name: t(c.description_key) for c in registry.all()})
+            )
+            scheduler_rt = await start_scheduler(settings, factory, clock, ctx, bot, llm, health)
             dp = build_dispatcher(
                 OwnerOnlyMiddleware(
                     settings.owner_telegram_id,
@@ -112,14 +121,18 @@ async def run(settings: Settings) -> None:
                 llm=llm,
                 usage_recorder=usage_recorder,
                 budget_guard=budget_guard,
-            )
-            await bot.set_my_commands(
-                registry.to_bot_commands({c.name: t(c.description_key) for c in registry.all()})
+                services={
+                    "reminders": scheduler_rt.reminders,
+                    "report_settings": scheduler_rt.report_settings,
+                    "alerts": scheduler_rt.alerts,
+                },
             )
             log.info("bot_starting", extra={"event": "app.start", "env": settings.app_env})
             # Faqat kerakli update turlari (inline_query, chat_member va h.k. kelmaydi).
             await dp.start_polling(bot, allowed_updates=["message", "callback_query"])
         finally:
+            if scheduler_rt is not None:
+                await scheduler_rt.stop()
             if bot is not None:
                 await bot.session.close()
             if runner is not None:

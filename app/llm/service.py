@@ -71,10 +71,22 @@ def _strip_fences(text: str) -> str:
     return m.group(1) if m else text
 
 
+_SAFE_LOC = re.compile(r"[A-Za-z0-9_]{1,40}")
+
+
+def _safe_loc(loc: tuple[int | str, ...]) -> str:
+    """N-3: `extra=forbid` xatosida `loc` model o'ylab topgan kalit bo'lishi mumkin (injection
+    ko'rsatma matnli kalit chiqarishga undashi mumkin). Oq ro'yxatga mos kelmasa `<key>`."""
+    if not loc:
+        return "$"
+    parts = [str(p) if isinstance(p, int) or _SAFE_LOC.fullmatch(p) else "<key>" for p in loc]
+    return ".".join(parts)
+
+
 def _error_summary(exc: ValidationError) -> str:
-    """Faqat maydon yo'li va xato turi (kiritilgan qiymatlarsiz)."""
+    """Faqat (tozalangan) maydon yo'li va xato turi (kiritilgan qiymatlarsiz)."""
     parts = [
-        f"{'.'.join(str(p) for p in e['loc']) or '$'}: {e['type']}"
+        f"{_safe_loc(e['loc'])}: {e['type']}"
         for e in exc.errors(include_input=False, include_url=False, include_context=False)
     ]
     return "; ".join(parts[:8])

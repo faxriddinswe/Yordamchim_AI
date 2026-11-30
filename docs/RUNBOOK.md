@@ -1,6 +1,6 @@
 # RUNBOOK (dastlabki versiya, Faza 1)
 
-Holat: lokal/dev ishga tushirish va yangilash yozilgan. Backup/restore, deploy/rollback skriptlari va VPS hardening HALI YOZILMAGAN. Production'ga deploy faqat egasining ruxsati bilan.
+Holat: lokal/dev ishga tushirish va yangilash yozilgan. Backup/restore yozilgan (7-bo'lim); deploy/rollback skriptlari va VPS hardening HALI YOZILMAGAN. Production'ga deploy faqat egasining ruxsati bilan.
 
 ## 1. Lokal ishga tushirish (Docker)
 Talab: Docker + compose plugin.
@@ -64,8 +64,57 @@ docker buildx imagetools inspect ghcr.io/astral-sh/uv:<ver> | grep -m1 Digest
 3. uv versiyasi o'zgarsa `.github/workflows/ci.yml` dagi `UV_VERSION` ni ham moslang.
 Boshqa pinlar: GitHub Action'lar (SHA + izohdagi versiya; Dependabot yangilaydi), gitleaks (`GITLEAKS_VERSION` + `GITLEAKS_SHA256` ci.yml da; yangi versiyada rasmiy `gitleaks_<ver>_checksums.txt` dan linux_x64 SHA256 oling).
 
-## 7. Backup / restore — Phase 8, age kaliti kerak
-HALI AMALGA OSHIRILMAGAN. Reja: `age` bilan shifrlangan DB nusxasi (SQLite `.backup`), egasining age ommaviy kaliti repo/serverda, maxfiy kalit serverdan tashqarida; restore'ni tozalangan muhitda muntazam sinash. Hozircha `bot-data` volume yagona nusxa: muhim ma'lumot paydo bo'lishidan oldin backup yozilishi shart.
+## 7. Backup / restore (age)
+Sxema: `backup` servisi (compose, alohida kichik image `docker/backup/Dockerfile`) har kuni 22:30 UTC (03:30 Toshkent) va ishga tushganda: `sqlite3` online backup API (`Connection.backup`, WAL'da ham izchil) -> `PRAGMA integrity_check` -> `age -r <PUBLIC kalit>` -> `/backups/daily/app-<UTC vaqt>.db.age`. Yakshanba nusxasi `weekly/` ga ham qo'yiladi. Retention: 14 kunlik + 8 haftalik (`BACKUP_KEEP_DAILY/WEEKLY`). Serverda faqat PUBLIC kalit bor; maxfiy kalit serverda bo'lmaydi (skript `AGE-SECRET-KEY-` ni recipient sifatida rad etadi). Ochiq (shifrlanmagan) snapshot faqat konteyner tmpfs'ida (0600) yashaydi va tugagach o'chiriladi. `BACKUP_AGE_RECIPIENT` yo'q bo'lsa `docker compose` xato beradi (backup'siz ishga tushmaydi, ataylab).
+
+### 7.1 Kalit juftligini yaratish (egasi, BIR MARTA, serverda EMAS, o'z kompyuteringizda)
+```
+sudo apt install age            # yoki: https://github.com/FiloSottile/age/releases (go install / binar)
+age-keygen -o age-backup-key.txt
+```
+Chiqish: `Public key: age1...` (ekranda) va fayl ichida `# public key: age1...` + `AGE-SECRET-KEY-1...` qatori.
+1. `AGE-SECRET-KEY-...` qatorini (butun faylni) parol menejeriga saqlang (secure note) + yana bitta oflayn nusxa (masalan, chop etilgan qog'oz yoki USB). Yo'qolsa, barcha backup'lar o'qilmaydi; bu tiklab bo'lmaydi.
+2. Keyin kompyuterdagi `age-backup-key.txt` ni o'chiring (`shred -u age-backup-key.txt`). Repoga tushmasligi uchun `.gitignore`da `age-key*.txt`, `*.age`, `backups/` bor.
+3. Faqat `age1...` ommaviy kalitni serverdagi `.env` ga yozing: `BACKUP_AGE_RECIPIENT=age1...`. Maxfiy kalitni `.env` ga, chatga, repoga yozmang.
+4. Kalit almashtirish: yangi juftlik -> `.env` yangilash -> `docker compose up -d backup`. Eski backup'lar eski maxfiy kalit bilan ochiladi: eski kalitni ham saqlang.
+
+### 7.2 Yoqish
+```
+mkdir -p backups && sudo chown 10001:10001 backups   # konteyner uid 10001
+docker compose up -d --build backup
+docker compose logs backup                            # "yozildi daily/app-....db.age"
+```
+`BACKUP_HOST_DIR` bilan boshqa papka berish mumkin (u ham uid 10001 yozadigan bo'lsin). Backup fayllari shifrlangani uchun 0644 (rsync qilish oson). Servis salomatligi: `docker compose ps` (healthcheck: oxirgi muvaffaqiyatli backup < 26 soat). Muvaffaqiyatsizlikda alert YO'Q (ochiq xavf): haftada bir `ls -l backups/daily | tail -3` yoki `docker compose ps`ni tekshiring.
+Qo'lda hozir backup: `docker compose exec backup /opt/backup/backup.sh`.
+
+### 7.3 Tashqi saqlash (tanlovni egasi qiladi; lokal papka server diski bilan birga yo'qolishi mumkin)
+Fayllar shifrlangan, shuning uchun uchinchi tomon saqlashi xavfsiz (faqat maxfiy kalit sizda). Variantlar:
+| Variant | Qanday | Izoh |
+|---|---|---|
+| Boshqa mashinaga rsync (uy kompyuteri/NAS) | o'sha mashinadan cron: `rsync -a --ignore-existing user@vps:/path/backups/ ~/yordamchim-backups/` (SSH kalit, parolsiz) | Pull modeli: VPS'da tashqi kirish kaliti saqlanmaydi. Tavsiya etiladi |
+| rclone -> bulut (B2/S3/Drive) | `rclone copy backups remote:yordamchim --immutable` cron/systemd timer | Kalit/token VPS'da turadi; faqat yozish ruxsatli kalit oling |
+| Telegram document (haftalik) | ARCHITECTURE bo'yicha reja; app kodi hududi, hali qilinmagan | Shifrlangan fayl Telegram serverlariga ketadi; hajm limiti bor |
+Tanlanmaguncha tashqi nusxa YO'Q.
+
+### 7.4 Restore (jonli DB'ga tegmasdan tekshirish)
+Maxfiy kalit faylini parol menejeridan vaqtincha oling (`id.txt`, 0600). Repo ildizida (age va python3 kerak; yoki backup image ichida):
+```
+sh docker/backup/restore.sh backups/daily/app-<vaqt>.db.age id.txt /tmp/restored.db
+```
+Chiqish: `integrity_check: ok`, `alembic_version` va jadvallar qator soni. Tekshirib bo'lgach `shred -u id.txt`.
+
+### 7.5 Haqiqiy tiklash (jonli DB almashtirish, faqat egasi qaroriga ko'ra)
+```
+docker compose stop bot backup
+docker compose run --rm --no-deps -v $PWD/restored.db:/restore.db:ro --entrypoint sh bot -c \
+  'cp /data/app.db /data/app.db.before-restore && rm -f /data/app.db-wal /data/app.db-shm && cp /restore.db /data/app.db'
+docker compose up -d bot backup      # entrypoint alembic upgrade head bajaradi (eski backup -> sxema yangilanadi)
+```
+`app.db.before-restore` qo'lda tekshirilgach o'chiriladi. Restore'dan keyin `docker compose logs bot` va botga `/start`.
+
+### 7.6 Sinov va yangilash
+- Avtomatik sinov: `sh scripts/test_backup_restore.sh` (vaqtincha kalit juftligi: alembic head DB -> backup -> shifr tekshiruvi -> noto'g'ri kalit rad -> maxfiy kalit recipient rad -> restore -> jadval/qator/alembic head mosligi -> retention). CI `check` job'ida ishlaydi. Production kaliti bilan haqiqiy restore mashqini egasi birinchi backup'dan keyin va keyin har chorakda qiladi (7.4).
+- age yangilash: `docker/backup/Dockerfile` da versiya URL'i va `--checksum=sha256:` (amd64/arm64). age rasmiy checksum fayli chiqarmaydi (faqat sigsum `.proof`), shuning uchun SHA256 yuklab olingan arxivdan hisoblanadi: `curl -sLO <url>; sha256sum <fayl>`. Qo'lda yoki reliz sahifasidan taqqoslang.
 
 ## 8. Maxfiylik tekshiruvi (CI)
 CI `secrets` job'i gitleaks'ni to'liq tarixda ishga tushiradi (`.gitleaks.toml`). Lokal: `gitleaks detect --redact`. Yolg'on-ijobiy bo'lsa allowlist'ga faqat aniq yo'l/qiymat qo'shing.

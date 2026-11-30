@@ -5,10 +5,12 @@ Kirish matnlarini chaqiruvchi KESADI (email: sender + subject + ~500 belgi snipp
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.llm.schemas.common import Confidence, LLMModel
 
@@ -39,19 +41,48 @@ class IntentOutput(LLMModel):
     confidence: Confidence
 
 
-# --- reminder_parse ---
+# --- reminder_parse (v2) ---
+
+Weekday = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+Recurrence = Literal["daily", "weekly", "monthly", "yearly"]
 
 
 class ReminderInput(BaseModel):
     text: Annotated[str, Field(max_length=1000)]
     now_local: str  # "YYYY-MM-DDTHH:MM" foydalanuvchi mahalliy vaqti
+    weekday: str = ""  # now_local ning hafta kuni ("Monday"): LLM hisoblamasin, kod beradi
     tz: str = "Asia/Tashkent"
+
+    @classmethod
+    def from_local(cls, text: str, now: datetime, tz: str = "Asia/Tashkent") -> ReminderInput:
+        """`now` mahalliy (naive yoki aware) vaqt; hafta kuni kod tomonidan hisoblanadi."""
+        return cls(
+            text=text,
+            now_local=now.strftime("%Y-%m-%dT%H:%M"),
+            weekday=now.strftime("%A"),
+            tz=tz,
+        )
 
 
 class ReminderOutput(LLMModel):
+    """v2. Qayta ishlash (chaqiruvchi, sof kod):
+
+    - `due_local` NAIVE mahalliy vaqt, `tz` IANA nomi: `due_local.replace(tzinfo=ZoneInfo(tz))`
+      -> UTC. `due_local is None` -> vaqt yo'q: foydalanuvchidan so'rang.
+    - `time_specified=False`: faqat sana aytilgan; `due_local` soati 09:00 qo'yilgan, kod
+      xohlasa foydalanuvchidan soatni so'raydi.
+    - `recurrence` + `recurrence_interval` (har N-chi) + `recurrence_weekdays` (faqat weekly).
+      `due_local` takrorlanishning BIRINCHI hodisasi.
+    - `confidence` < 0.8 bo'lsa tasdiq so'rang.
+    """
+
     text: Annotated[str, Field(max_length=300)]
-    due_local: datetime | None  # NAIVE mahalliy vaqt; tz qo'llash chaqiruvchida
-    recurrence: Literal["daily", "weekly", "monthly", "yearly"] | None
+    due_local: datetime | None  # NAIVE mahalliy vaqt
+    time_specified: bool
+    tz: Annotated[str, Field(max_length=40)]
+    recurrence: Recurrence | None
+    recurrence_interval: Annotated[int, Field(ge=1, le=365)]
+    recurrence_weekdays: Annotated[list[Weekday], Field(max_length=7)]
     confidence: Confidence
 
     @field_validator("due_local")
@@ -61,8 +92,41 @@ class ReminderOutput(LLMModel):
             raise ValueError("due_local naive (mahalliy) bo'lishi kerak")
         return v
 
+    @field_validator("tz")
+    @classmethod
+    def _known_tz(cls, v: str) -> str:
+        try:
+            ZoneInfo(v)
+        except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
+            raise ValueError("noma'lum IANA timezone") from exc
+        return v
 
-# --- finance_parse ---
+    def due_utc(self) -> datetime | None:
+        """`due_local` + `tz` -> aware UTC (sof kod; LLM konvertatsiya qilmaydi)."""
+        if self.due_local is None:
+            return None
+        return self.due_local.replace(tzinfo=ZoneInfo(self.tz)).astimezone(UTC)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> ReminderOutput:
+        if self.recurrence is None and (self.recurrence_interval != 1 or self.recurrence_weekdays):
+            raise ValueError("recurrence yo'q: interval=1 va weekdays bo'sh bo'lishi kerak")
+        if self.recurrence is not None and self.due_local is None:
+            raise ValueError("recurrence uchun due_local kerak")
+        if self.recurrence_weekdays and self.recurrence != "weekly":
+            raise ValueError("weekdays faqat weekly uchun")
+        return self
+
+
+# --- finance_parse (v2) ---
+
+Multiplier = Literal["none", "thousand", "million", "billion"]
+MULTIPLIER_FACTOR: dict[str, int] = {
+    "none": 1,
+    "thousand": 1_000,
+    "million": 1_000_000,
+    "billion": 1_000_000_000,
+}
 
 
 class FinanceInput(BaseModel):
@@ -70,13 +134,27 @@ class FinanceInput(BaseModel):
 
 
 class FinanceOutput(LLMModel):
+    """v2. LLM faqat XOM raqam va birlikni ajratadi; arifmetika/konvertatsiya KOD'da:
+
+    `value = Decimal(amount) * MULTIPLIER_FACTOR[multiplier]` (qarang `total()`), so'ng valyuta
+    minor-birligiga (UZS tiyin = x100 va h.k.). `amount == "0"` -> summa topilmadi (confidence ~0).
+    """
+
     kind: Literal["expense", "income"]
-    # Butun yoki 2 xonali kasr, probelsiz ("25000", "12.50"); minor unit'ga o'tkazish finance'da
-    amount: Annotated[str, Field(pattern=r"^\d{1,15}(\.\d{1,2})?$")]
+    amount: Annotated[str, Field(pattern=r"^\d{1,12}(\.\d{1,6})?$")]  # xom, ko'paytirgichsiz
+    multiplier: Multiplier
     currency: Literal["UZS", "USD", "EUR", "RUB"]
     category: Annotated[str, Field(max_length=40)] | None
     note: Annotated[str, Field(max_length=120)] | None
     confidence: Confidence
+
+    def total(self) -> Decimal:
+        """Xom raqam x ko'paytirgich (asosiy birlikda, minor emas)."""
+        return Decimal(self.amount) * MULTIPLIER_FACTOR[self.multiplier]
+
+    def total_minor(self) -> int:
+        """Minor birlik (tiyin/sent/kopeyka; hozirgi 4 valyuta uchun x100), yarim yuqoriga."""
+        return int((self.total() * 100).to_integral_value(rounding=ROUND_HALF_UP))
 
 
 # --- email_classify_summarize (batch) ---

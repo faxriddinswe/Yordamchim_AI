@@ -40,7 +40,7 @@
 | hh.uz email avtoqidiruv xat formati | integrations-engineer-jobs (owner namunasi bilan) |
 | STT o'zbek sifati (5-10 namuna), Gemini audio token/sek | llm-engineer |
 | Claude 5.x thinking tokenlari effort=low da; provayder data retention siyosatlari | llm-engineer, security-reviewer |
-| `croniter` qo'llab-quvvatlanishi yoki o'z oddiy parserimiz | scheduler-reminders-engineer |
+| ~~`croniter` qo'llab-quvvatlanishi yoki o'z oddiy parserimiz~~ YOPILDI: o'z parseri (`app/scheduler/schedule.py`), croniter ishlatilmaydi | scheduler-reminders-engineer |
 | SQLite FTS5 `remove_diacritics 2` versiyasi Docker image'da | backend-core-engineer |
 | Telegram `callback_data` 64 bayt | bot-ux-engineer |
 | Hetzner QQS, EUR/USD | devops-engineer |
@@ -61,3 +61,15 @@ To'liq jadval: `ARCHITECTURE.md` 10-bo'lim (S1-S24). Qisqacha:
 | `application_reply_classify` kritikmi | hozir nomuhim (ADR'da ko'rsatilmagan) — solution-architect tasdiqlasin |
 | LLM kesh retention (TTL 30 kun) email xulosalari uchun | egasi/security: siyosat qiymati; `purge_expired_llm_cache` scheduler'ga ulanishi kerak |
 | `maybe_billed` (4xx bepul, timeout/5xx haq olinishi mumkin) | provayder shartlaridan tasdiqlanmagan (L-2) |
+| Parser promptlari (reminder_parse/finance_parse v2) real modelda sinalmagan | `python -m tests.eval.run --live` bilan aniqlik o'lchanishi kerak (kalit kerak, ~$0.02 taxmin); natija bo'yicha prompt/model tuzatiladi (llm-engineer) |
+| Sxema v2 (strict JSON Schema) real providerlarda rad etilmasligi: `list[enum]`, `tz` satr, `multiplier` enum | birinchi live eval chaqiruvida tekshiriladi (# VERIFY) |
+
+## F. scheduler-reminders-engineer # VERIFY (2026-11-30)
+| Mavzu | Holat |
+|---|---|
+| Open-Meteo shartlari (non-commercial <10k/kun, CC BY 4.0) | Tekshirildi (open-meteo.com/en/terms) va jonli so'rov bilan javob shakli tasdiqlandi; "shaxsiy loyiha = non-commercial" talqini egasiga tegishli (hisobotda attribution bor) |
+| SIGTERM (Docker stop) `asyncio.run` da toza to'xtatishni ishga tushirmaydi => keyingi startda "crash heartbeat" xabari keladi | backend-core/devops: `loop.add_signal_handler(SIGTERM, ...)` qo'shish tavsiya (main.py) |
+| `send_message` egasi botga hech yozmagan bo'lsa rad etiladi (eslatma/hisobot/alert) | Real Telegram bilan sinalmadi |
+| Eslatma xabari tugmalari (Snooze/Done/Delete) | bot-ux: `TelegramNotifier(reminder_markup=...)` |
+| LLM `ReminderOutput.tz` maydoni e'tiborsiz (user tz ishlatiladi) | llm-engineer bilan kelishilgan farazga qarang handoff |
+| Report/maintenance retention: `llm_usage` 400 kun, tugagan eslatmalar 90 kun, bajarilgan bir martalik joblar 7 kun | qiymatlar kodda; `settings` orqali sozlash keyingi qadam |

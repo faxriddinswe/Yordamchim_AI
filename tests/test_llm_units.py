@@ -86,7 +86,11 @@ def test_provider_schema_is_strict_and_still_validates() -> None:
             {
                 "text": "x",
                 "due_local": "2026-12-01T09:00:00+05:00",
+                "time_specified": True,
+                "tz": "Asia/Tashkent",
                 "recurrence": None,
+                "recurrence_interval": 1,
+                "recurrence_weekdays": [],
                 "confidence": 1,
             }
         )

@@ -42,3 +42,10 @@ Tafsilotlar:
 - `app/scheduler/` ~200-300 qator kod + testlar (scheduler-reminders-engineer).
 - APScheduler bog'liqligi yo'q.
 - Kelajak: Postgres + ko'p worker — `SKIP LOCKED` (`ADR/0005`).
+
+## Qo'shimcha (Faza 2, scheduler-reminders-engineer)
+- `croniter` ISHLATILMADI (VERIFY yopildi): faqat `HH:MM[@mon,thu]` va interval kerak; `app/scheduler/schedule.py` o'z parseri (DST: `app.core.tz.local_to_utc`).
+- `reminder_fires` ham tick'da `register_poller` orqali claim qilinadi (scheduler `reminders` modulini import qilmaydi).
+- Job xatosi: retry 60s/120s/... `max_attempts` (3) gacha, keyin keyingi davr + `alerts.notify_owner`. Handler timeout = lease - 5s.
+- Misfire: `misfire_grace_seconds` NULL = coalesce; son = SKIP (hisobotlar 3 soat). Reminder fire: pre-offset 15 daq, vaqtida 24 soat (ADR 4-band bilan mos).
+- Yakunlash compare-and-set (`locked_until` o'zgarmagan): lease o'tib qayta olingan job'ning "zombie" natijasi yangisini buzmaydi.

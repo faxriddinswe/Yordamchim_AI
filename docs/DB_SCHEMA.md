@@ -63,9 +63,13 @@ erDiagram
     int id PK
     int user_id FK
     string text
-    datetime due_at
-    string rrule "nullable"
-    string status "active|done|cancelled"
+    datetime due_at "joriy occurrence"
+    string tz "yaratilgandagi user tz"
+    string rrule "nullable, FREQ=..;INTERVAL=n;BYDAY=.."
+    datetime series_start_at "nullable, takroriy anker"
+    json offsets "[-1440,-60,0]"
+    string status "active|fired|done|cancelled"
+    string idempotency_key "nullable, UNIQUE(user_id,key)"
     datetime created_at
     datetime updated_at
   }
@@ -79,20 +83,22 @@ erDiagram
     datetime locked_until
     datetime sent_at
     bigint tg_message_id
+    bool is_snooze
   }
   scheduled_jobs {
     int id PK
     int user_id FK
     string kind
-    string ref_id "nullable, e.g. monitor_target id"
-    string cron "nullable"
+    string ref_id "NOT NULL default '', e.g. monitor_target id"
+    string cron "nullable: HH:MM yoki HH:MM@mon,thu"
     int interval_seconds "nullable"
     datetime next_run_at
     datetime last_run_at
     datetime locked_until
     string last_status
     string last_error_code
-    int misfire_grace_seconds
+    int misfire_grace_seconds "NULL = coalesce"
+    int attempts "ketma-ket xato (retry)"
     bool enabled
   }
   pending_actions {
@@ -322,12 +328,16 @@ erDiagram
 ### reminders / reminder_fires
 - `reminder_fires` UNIQUE(`reminder_id`, `offset_minutes`, `fire_at`) — restart yoki dublikat yaratishda ikki marta yuborilmaydi.
 - Indeks: `reminder_fires(status, fire_at)` — due-checker so'rovi uchun.
-- Snooze = yangi `reminder_fires` qatori (`offset_minutes=0`, yangi `fire_at`), eski qator `skipped`.
-- Takroriy: `rrule` (RFC 5545 matn); keyingi occurrence fire'lari oldingi `offset=0` fire `sent` bo'lganda yaratiladi.
+- Snooze = yangi `reminder_fires` qatori (`offset_minutes=0`, `is_snooze=true`, yangi `fire_at`). Bir martalik: eski pending fire'lar `skipped`, `due_at` suriladi; takroriy: seriya buzilmaydi, qo'shimcha fire. Bir xil (reminder, offset, fire_at) qator qayta tiriltiriladi (UNIQUE).
+- Status: `active` (rejada) -> `fired` (bir martalik, hamma fire tugadi; done/snooze kutilmoqda) -> `done`. O'chirish = hard delete (CASCADE); `cancelled` hozir ishlatilmaydi.
+- Takroriy: `rrule` = RFC 5545 qismi (`FREQ=DAILY|WEEKLY|MONTHLY|YEARLY`, `INTERVAL`, `BYDAY` faqat WEEKLY). Occurrence'lar `series_start_at` ankeridan hisoblanadi (oy oxiri siljimaydi). Keyingi occurrence: joriy occurrence'ning snooze bo'lmagan fire'lari tugaganda (`max(now, due_at)` dan keyingisi: o'tib ketganlar coalesce).
+- `offsets` (daqiqa, <=0, <=5 ta) reminder bo'yicha sozlanadi; kun karrali offset mahalliy devor soatida, qolgani mutlaq daqiqada (DST).
 
 ### scheduled_jobs
 - Recurring tizim joblari: `gmail.sync`, `jobs.ingest`, `reports.morning`, `reports.evening`, `monitor.check` (har target uchun bitta qator, `ref_id`), `github.poll`, `maintenance.retention`, `maintenance.backup`, `llm.budget_check`.
-- UNIQUE(`user_id`, `kind`, `ref_id`). Indeks: `(enabled, next_run_at)`.
+- UNIQUE(`user_id`, `kind`, `ref_id`) (`ref_id` NOT NULL, standart `''`). Indeks: `(enabled, next_run_at)`.
+- `cron` formati: `HH:MM` (har kuni) yoki `HH:MM@mon,thu` (haftalik) — croniter kerak emas. `cron` va `interval_seconds` ikkalasi NULL = bir martalik (`schedule_once`, bajarilgach `enabled=false`).
+- `misfire_grace_seconds`: son = shundan ko'p kechiksa davr SKIP; NULL = coalesce (bir marta bajariladi). `attempts` ketma-ket xatolar (retry 60s/120s/..., `max_attempts` dan keyin keyingi davr + alert). `locked_until` = lease; yakunlash compare-and-set (`locked_until` o'zgarmagan bo'lsa).
 - `cron` Asia/Tashkent bo'yicha talqin qilinadi (`users.tz`), `next_run_at` UTC'da saqlanadi.
 
 ### pending_actions
