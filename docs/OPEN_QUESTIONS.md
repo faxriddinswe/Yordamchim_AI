@@ -1,0 +1,53 @@
+# OPEN QUESTIONS
+
+> Bu ro'yxatda **faqat egasi (owner) bilishi yoki qilishi SHART** bo'lgan narsalar bor. Boshqa barcha qarorlar standart sifatida qabul qilingan (pastdagi "Qabul qilingan standartlar" va `ARCHITECTURE.md` 10-bo'lim). Owner javob bermaguncha jamoa standartlar bilan ishlayveradi; har savolda "javob yo'q bo'lsa nima bo'ladi" yozilgan.
+> Sirlarni (token/kalit) chatga YOZMANG — faqat serverdagi `.env` ga qo'ying.
+
+## A. Owner'dan ma'lumot kerak
+
+| # | Savol | Qachon kerak | Javob bo'lmasa |
+|---|---|---|---|
+| Q1 | **Resume** (matn yoki PDF): tajriba, ko'nikmalar, til, maqsadli lavozim | Faza 5 | Jobs moduli faqat qoidaviy filtr bilan ishlaydi, score/cover letter o'chiq |
+| Q2 | **Ish filtrlari**: kalit so'zlar, istisno so'zlar, shahar/remote, minimal maosh (UZS yoki USD), tajriba darajasi, bandlik turi. Hamda hh.uz'da saqlangan qidiruv + email xabarnoma yoqish va bitta namuna xatni ko'rsatish (`ADR/0006`) | Faza 5 | Jobs moduli ingest qilmaydi |
+| Q3 | **Moliya kategoriyalari va limitlari**: standart ro'yxat (`ARCHITECTURE.md` S5) mosmi; qaysi kategoriyaga oylik limit (UZS) | Faza 3 | Standart kategoriyalar, limitsiz (budget alert yo'q); keyin `/budget` buyrug'i bilan qo'shiladi |
+| Q4 | **Qaysi LLM provayder kalitingiz bor/ochasiz**: Anthropic, OpenAI, Google Gemini (faqat paid/billing yoqilgan). Ovoz uchun OpenAI yoki Gemini kaliti kerak (Anthropic audio qabul qilmaydi, # VERIFY). Tavsiya: Anthropic (LLM) + OpenAI (STT) yoki bitta OpenAI kaliti (ikkalasi uchun, eng arzon) | Faza 1 oxiri | LLM o'chiq: faqat qoidaviy parserlar, ovoz o'chiq |
+| Q5 | **Hisobot vaqtlari**: 08:00 / 20:00 mosmi | ixtiyoriy | 08:00 / 20:00; keyin `/report_time` bilan o'zgartirasiz |
+| Q6 | Monitoring qilinadigan **URL'lar** ro'yxati va kuzatiladigan **GitHub repo'lar** | Faza 6 | Monitoring bo'sh; bot orqali `/monitor_add` bilan qo'shasiz |
+
+## B. Faqat owner bajara oladigan ishlar
+
+| # | Vazifa | Qadamlar (qisqa) | Qachon |
+|---|---|---|---|
+| Q7 | **Telegram bot token** | Telegram'da @BotFather -> `/newbot` -> nom va username -> tokenni serverdagi `.env` ga `TELEGRAM_BOT_TOKEN=` sifatida. Tavsiya: `/setjoingroups` -> Disable | Faza 1 |
+| Q8 | **Owner Telegram numeric ID** | Masalan @userinfobot'ga yozing yoki bot ishga tushgach `/whoami` (log'da ham ko'rinadi). `.env`: `OWNER_TELEGRAM_ID=` | Faza 1 |
+| Q9 | **Google OAuth client yaratish** (Gmail read-only) | 1) https://console.cloud.google.com -> yangi project. 2) "APIs & Services -> Library" -> **Gmail API** -> Enable. 3) "OAuth consent screen" (Google Auth Platform): agar **Personal mode** taklif qilinsa — uni tanlang; aks holda User type **External**, app nomi, support email, o'z emailingizni test user qilib qo'shing. 4) Scopes: faqat `https://www.googleapis.com/auth/gmail.readonly`. 5) "Credentials -> Create credentials -> OAuth client ID" -> Application type **Desktop app** -> JSON'ni yuklab oling (serverga `secrets/google_client.json`, repoga EMAS). 6) Sinovdan keyin "Publishing status" ni **In production** ga o'tkazing (verifikatsiyaga yubormang) — aks holda token har 7 kunda tugaydi (`SECURITY.md` 6-bo'lim). 7) Birinchi ulanishda "Google hasn't verified this app" ekranida "Advanced -> Go to ... (unsafe)" — bu sizning o'z ilovangiz. # VERIFY: konsol menyu nomlari o'zgargan bo'lishi mumkin | Faza 4 |
+| Q10 | **Hetzner akkaunt** (yoki boshqa hosting rozilik) | hetzner.com -> akkaunt, to'lov kartasi; SSH public key'ni berasiz. Server yaratishni devops qiladi, lekin **production deploy faqat sizning ruxsatingiz bilan** | Faza 8 (dev sizning kompyuteringizda) |
+| Q11 | **GitHub fine-grained token** (read-only) | GitHub -> Settings -> Developer settings -> Fine-grained tokens -> Generate: Repository access = faqat kerakli repo'lar; Permissions: Issues: Read, Pull requests: Read, Actions: Read, Metadata: Read. Muddat: maksimal ruxsat etilgan (eslatma qo'yamiz). `.env`: `GITHUB_TOKEN=` | Faza 6 |
+| Q12 | **LLM/STT API kalitlari** (Q4 javobiga qarab) | Provayder konsolida kalit yarating, **oylik spend limit** qo'ying (masalan $5), `.env` ga qo'ying | Faza 1 oxiri |
+| Q13 | **Backup shifrlash kaliti** | `age-keygen` bilan kalit juftligi; **private key'ni parol menejerida saqlang** (serverda emas), public key `.env`: `BACKUP_AGE_RECIPIENT=`. Devops buyruqni tayyorlab beradi | Faza 1 |
+
+## C. Owner ruxsati kerak (BRIEF bo'yicha, kelajakda)
+- Production deploy (Faza 8).
+- `AUTO_APPLY` yoqish (hozir hh uchun texnik imkoni yo'q, `ADR/0006`).
+- Ma'lumotni qaytarmas o'chirish (`/wipe` dan tashqari har qanday migratsiya bilan o'chirish).
+
+## D. Jamoa ichki # VERIFY (owner javobi shart emas, mas'ul agent tekshiradi)
+| Mavzu | Mas'ul |
+|---|---|
+| Google "Personal mode" va unverified production + restricted scope token muddati | integrations-engineer-gmail |
+| Gmail metadata'da `Authentication-Results` header | integrations-engineer-gmail |
+| hh applicant API yopilishining rasmiy e'loni; dev.hh.ru shartlari; jismoniy shaxsga token | integrations-engineer-jobs |
+| hh.uz email avtoqidiruv xat formati | integrations-engineer-jobs (owner namunasi bilan) |
+| STT o'zbek sifati (5-10 namuna), Gemini audio token/sek | llm-engineer |
+| Claude 5.x thinking tokenlari effort=low da; provayder data retention siyosatlari | llm-engineer, security-reviewer |
+| `croniter` qo'llab-quvvatlanishi yoki o'z oddiy parserimiz | scheduler-reminders-engineer |
+| SQLite FTS5 `remove_diacritics 2` versiyasi Docker image'da | backend-core-engineer |
+| Telegram `callback_data` 64 bayt | bot-ux-engineer |
+| Hetzner QQS, EUR/USD | devops-engineer |
+| GitHub fine-grained token max muddati | monitoring-engineer |
+| Gmail API kvota; UZS minor unit | integrations-engineer-gmail, finance-engineer |
+
+## E. Qabul qilingan standartlar (owner'dan so'ralmagan)
+To'liq jadval: `ARCHITECTURE.md` 10-bo'lim (S1-S24). Qisqacha:
+- Scheduler: DB-driven due-checker (`ADR/0001`). STT: provayder API (`ADR/0002`). Hosting: Hetzner CPX02 (`ADR/0003`). LLM: wrapper, cheap/strong tier, byudjet $3 / hard cap $5 (`ADR/0004`). DB: SQLite -> Postgres yo'li (`ADR/0005`). Jobs: email-alert manba, faqat qo'lda ariza (`ADR/0006`).
+- Eslatma offsetlari -1 kun / -1 soat / 0; hisobotlar 08:00 / 20:00; valyuta UZS (minor units); budget alert 80/100%; moliya confirm chegarasi 0.8; Gmail har 10 daq; jobs score >= 70, kuniga 5 qoralama; monitoring 5 daq / 3 xato / 30 daq cooldown; retention: email 90 kun, LLM kesh 30 kun, vakansiyalar 60 kun; backup kunlik shifrlangan; bot tili o'zbek (lotin).
