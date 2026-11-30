@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 from app.core.clock import FixedClock, SystemClock
@@ -67,3 +68,21 @@ def test_clocks() -> None:
     assert c.now_utc() == datetime(2026, 1, 1, 1, tzinfo=UTC)
     with pytest.raises(ValueError, match="aware"):
         FixedClock(datetime(2026, 1, 1))
+
+
+def test_local_to_utc_dst_gap_shifts_forward() -> None:
+    ny = ZoneInfo("America/New_York")
+    # 2026-03-08 02:30 mavjud emas (02:00 -> 03:00): 03:30 EDT = 07:30 UTC
+    assert local_to_utc(datetime(2026, 3, 8, 2, 30), ny) == datetime(2026, 3, 8, 7, 30, tzinfo=UTC)
+
+
+def test_local_to_utc_dst_fold_picks_first() -> None:
+    ny = ZoneInfo("America/New_York")
+    # 2026-11-01 01:30 ikki marta bo'ladi: birinchisi EDT (UTC-4) = 05:30 UTC
+    assert local_to_utc(datetime(2026, 11, 1, 1, 30), ny) == datetime(
+        2026, 11, 1, 5, 30, tzinfo=UTC
+    )
+    # fold=1 berilsa ham deterministik: birinchisi
+    assert local_to_utc(datetime(2026, 11, 1, 1, 30, fold=1), ny) == datetime(
+        2026, 11, 1, 5, 30, tzinfo=UTC
+    )

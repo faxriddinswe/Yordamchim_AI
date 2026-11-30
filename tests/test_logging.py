@@ -70,3 +70,82 @@ def test_exception_logs_type_and_redacts() -> None:
 
 def test_plain_ids_not_mangled() -> None:
     assert redact_text("user_id=42 update_id=1234567") == "user_id=42 update_id=1234567"
+
+
+def test_exception_text_and_traceback_text_not_logged() -> None:
+    buf = capture()
+    secret = "Maxfiy qator: parol hunter2 karta"
+
+    def inner() -> None:
+        password_in_local = secret  # noqa: F841
+        raise ValueError(secret)
+
+    try:
+        inner()
+    except ValueError:
+        logging.getLogger("t").exception("boom")
+    out = buf.getvalue()
+    assert "hunter2" not in out
+    assert "Maxfiy" not in out
+    assert "Traceback" not in out
+    assert "raise ValueError" not in out
+    rec = json.loads(out)
+    assert rec["exc_type"] == "ValueError"
+    assert "exc" not in rec
+    assert any(f.endswith(":inner") and "test_logging.py:" in f for f in rec["exc_frames"])
+    assert all(f.count(":") == 2 for f in rec["exc_frames"])
+
+
+def test_bot_token_in_url_redacted() -> None:
+    tok = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0"
+    for url in (
+        f"https://api.telegram.org/bot{tok}/getMe",
+        f"https://api.telegram.org/file/bot{tok}/voice/file_1.oga",
+    ):
+        out = redact_text(f"404 {url}")
+        assert "AAHdq" not in out
+        assert "123456789" not in out
+
+
+def test_provider_keys_redacted() -> None:
+    gem = "AIzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"  # soxta, ajratuvchisiz
+    for key in (
+        gem,
+        "sk-ant-api03-abcdEFGH1234ijklMNOP5678",
+        "sk-proj-abcdEFGH1234ijklMNOP5678qrst",
+        "sk-abcdEFGH1234ijklMNOP5678",
+        "ghp_abcdEFGH1234ijklMNOP5678",
+    ):
+        out = redact_text(f"error key={key} end; again {key}")
+        assert key not in out, key
+        assert key[6:20] not in out
+
+
+def test_generic_long_token_redacted_but_words_kept() -> None:
+    tok = "Zm9vYmFyMTIzNDU2Nzg5MGFiY2RlZjEyMzQ1Njc4OTA"
+    assert tok not in redact_text(f"value {tok}")
+    assert redact_text("handler app/core/logging.py failed") == "handler app/core/logging.py failed"
+    assert redact_text("internationalization_configuration_management_service") == (
+        "internationalization_configuration_management_service"
+    )
+
+
+def test_registered_secret_literal_replaced() -> None:
+    from app.core.logging import clear_secrets, register_secrets
+
+    register_secrets(["short-but-known-secret"])
+    try:
+        assert redact_text("x short-but-known-secret y") == f"x {REDACTED} y"
+    finally:
+        clear_secrets()
+
+
+def test_prod_clamps_levels() -> None:
+    setup_logging("DEBUG", io.StringIO(), prod=True)
+    assert logging.getLogger().level == logging.INFO
+    for name in ("anthropic", "openai", "httpx", "httpcore", "aiohttp", "google", "google_genai"):
+        assert logging.getLogger(name).level >= logging.WARNING
+    setup_logging("DEBUG", io.StringIO())
+    assert logging.getLogger().level == logging.DEBUG
+    assert logging.getLogger("anthropic").level == logging.WARNING
+    setup_logging("INFO", io.StringIO())

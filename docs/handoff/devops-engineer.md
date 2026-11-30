@@ -33,3 +33,22 @@ docker compose logs -f bot
 5. 1 GB RAM: mem_limit 700m (ADR-0003); swap faylini serverda hardening bosqichida yaratish (hali yozilmagan).
 6. Postgres'ga o'tilsa compose'dagi `DATABASE_URL` override olib tashlanadi.
 7. Keyingi qadamlar (devops): age-shifrlangan backup + restore sinovi, deploy/rollback skriptlari, RUNBOOK.md, VPS hardening ro'yxati.
+
+---
+
+# Yangilanish: security-reviewer topilmalari (M-6, L-8, L-9) + RUNBOOK
+
+Sana: 2026-11-30. Production'ga deploy QILINMADI. `app/` ga tegilmadi.
+
+| Topilma | Qilingan ish |
+|---|---|
+| M-6 gitleaks | `ci.yml` ga `secrets` job: `fetch-depth: 0`, rasmiy binar gitleaks v8.30.1 (tag `83d9cd68`), SHA256 `551f6fc8...470eb` rasmiy `checksums.txt` dan olingan va `sha256sum -c` bilan tekshiriladi, `detect --redact --exit-code 1`. `gitleaks-action` v3.0.0 ishlatilmadi: binar+checksum sirt maydonini kamaytiradi (va action litsenziya talab qilishi mumkin # VERIFY). `.gitleaks.toml`: `useDefault`, allowlist bo'sh (4 commit tarixi + ishchi daraxtda yolg'on-ijobiy topilmadi; test soxta tokenlari standart qoidalarga tushmadi). Lokal tekshirildi: tarix, `--no-git`, va ataylab qo'yilgan soxta ghp_ token topildi. Pre-commit hali YO'Q. |
+| L-8 digest | `python:3.12-slim@sha256:5b5fe805...15016`, `uv:0.13.10@sha256:a3ea1357...1774f` (registrdan `imagetools inspect`, index digest), `FROM` qatorlarida to'g'ridan-to'g'ri (Dependabot ARG'ni o'qimaydi). `.github/dependabot.yml`: uv, github-actions, docker (`/docker`), haftalik dushanba 07:00 Tashkent. Yangilash tartibi RUNBOOK 6-bo'lim. CI `UV_VERSION=0.13.10` Dockerfile bilan bir xil. |
+| L-9 | compose: `/tmp:size=64m,noexec,nosuid,nodev`. Image qayta build qilindi; konteyner `--read-only --cap-drop ALL --tmpfs ...noexec` bilan migratsiyadan o'tib polling'ga yetdi (`telegram_unauthorized` soxta token uchun kutilgan). |
+| RUNBOOK | `docs/RUNBOOK.md`: lokal ishga tushirish, `.env`, compose buyruqlari, loglar, yangilash, base image yangilash, gitleaks. Backup/restore: "Phase 8, age kaliti kerak" belgilangan. |
+
+## # VERIFY / ochiq
+1. `dependabot.yml` dagi `package-ecosystem: "uv"` va CI'dagi yangi `secrets` job GitHub'da hali ishlamagan (remote yo'q); birinchi push'da tekshirilsin.
+2. `gitleaks-action` o'rniga binar ishlatilgani; action litsenziya talabi (tashkilot hisoblari) # VERIFY, hozir kerak emas.
+3. `docker compose config/up` `.env` yo'qligi sababli lokal ishga tushirilmadi; compose YAML parse tekshirildi, tmpfs bilan `docker run` sinovi o'tdi.
+4. Oldingi ochiq bandlar (HEALTHCHECK chuqurligi, matplotlib `MPLCONFIGDIR`, swap, Postgres override) o'zgarishsiz. Qolgan devops ishlari: age backup/restore (Phase 8), deploy/rollback skriptlari, VPS hardening, pre-commit gitleaks.

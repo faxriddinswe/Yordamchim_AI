@@ -59,3 +59,5 @@ To'liq jadval: `ARCHITECTURE.md` 10-bo'lim (S1-S24). Qisqacha:
 | Model nomlari/narxlar/cached-input narxlari | `app/llm/pricing.py`, `router.py` — provayder sahifasidan qayta tekshirish |
 | Thinking token headroom (500) | 1-oy loglari bilan |
 | `application_reply_classify` kritikmi | hozir nomuhim (ADR'da ko'rsatilmagan) — solution-architect tasdiqlasin |
+| LLM kesh retention (TTL 30 kun) email xulosalari uchun | egasi/security: siyosat qiymati; `purge_expired_llm_cache` scheduler'ga ulanishi kerak |
+| `maybe_billed` (4xx bepul, timeout/5xx haq olinishi mumkin) | provayder shartlaridan tasdiqlanmagan (L-2) |

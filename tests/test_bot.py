@@ -143,6 +143,8 @@ async def test_error_handler_replies_and_logs_no_content(
     assert sent == [t("error.validation")]
     text = " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
     assert "ValidationFailed" in text
+    frames = [f for r in caplog.records for f in getattr(r, "exc_frames", [])]
+    assert any(f.endswith(":_boom") for f in frames)
     assert "hunter2" not in text
     assert "25000" not in text
 
@@ -170,31 +172,31 @@ async def test_error_handler_callback_query_and_reply_failure() -> None:
 
 
 def test_confirm_keyboard_callbacks() -> None:
-    kb = confirm_keyboard(123456, 1)
+    kb = confirm_keyboard("abcdefghij23", 1)
     buttons = [b for row in kb.inline_keyboard for b in row]
     assert [b.text for b in buttons] == [t("btn.confirm"), t("btn.edit"), t("btn.cancel")]
     for b in buttons:
         assert b.callback_data is not None
         assert len(b.callback_data.encode()) <= 64
         cb = ConfirmCb.unpack(b.callback_data)
-        assert (cb.pending_id, cb.owner_id) == (123456, 1)
+        assert (cb.pending_id, cb.owner_id) == ("abcdefghij23", 1)
     first = buttons[0].callback_data
     assert first is not None
     assert ConfirmCb.unpack(first).action is ConfirmAction.CONFIRM
-    no_edit = confirm_keyboard(1, 1, with_edit=False)
+    no_edit = confirm_keyboard("a", 1, with_edit=False)
     assert len(no_edit.inline_keyboard[0]) == 2
 
 
 def test_callback_too_long_rejected() -> None:
     with pytest.raises(ValueError, match="64"):
-        ConfirmCb(action=ConfirmAction.CONFIRM, pending_id=10**70, owner_id=1).pack()
+        ConfirmCb(action=ConfirmAction.CONFIRM, pending_id="x" * 70, owner_id=1).pack()
 
 
 async def test_owner_bound_filter() -> None:
     f = OwnerBoundFilter()
     q = MagicMock(spec=CallbackQuery)
-    mine = ConfirmCb(action=ConfirmAction.CANCEL, pending_id=1, owner_id=1)
-    other = ConfirmCb(action=ConfirmAction.CANCEL, pending_id=1, owner_id=2)
+    mine = ConfirmCb(action=ConfirmAction.CANCEL, pending_id="a", owner_id=1)
+    other = ConfirmCb(action=ConfirmAction.CANCEL, pending_id="a", owner_id=2)
     assert await f(q, mine, CTX) is True
     assert await f(q, other, CTX) is False
     assert await f(q, mine, None) is False
@@ -203,3 +205,80 @@ async def test_owner_bound_filter() -> None:
 def test_main_build_dispatcher_wires_routers() -> None:
     dp = build_dispatcher(OwnerOnlyMiddleware(OWNER, CTX), HealthService(), build_registry())
     assert dp.sub_routers
+
+
+async def test_non_text_content_gets_unsupported(bot: MagicMock) -> None:
+    msg = Message(
+        message_id=1,
+        date=datetime(2026, 1, 1, tzinfo=UTC),
+        chat=Chat(id=OWNER, type="private"),
+        from_user=User(id=OWNER, is_bot=False, first_name="X"),
+        dice={"emoji": "x", "value": 1},  # type: ignore[arg-type]
+    )
+    assert await feed(make_dp(), bot, Update(update_id=2, message=msg)) == [t("error.unsupported")]
+
+
+async def test_build_dispatcher_real_path_blocks_stranger(bot: MagicMock) -> None:
+    """main.build_dispatcher (haqiqiy kompozitsiya): begona update handlerga yetmaydi."""
+    reached: list[str] = []
+    from aiogram import Router
+    from aiogram.filters import Command
+
+    def build() -> Dispatcher:
+        probe = Router()
+
+        @probe.message(Command("probe"))
+        async def _probe(message: Message) -> None:
+            reached.append("probe")
+
+        return build_dispatcher(
+            OwnerOnlyMiddleware(OWNER, CTX), HealthService(), build_registry(), extra=[probe]
+        )
+
+    assert await feed(build(), bot, make_update("/start", uid=7)) == []
+    assert await feed(build(), bot, make_update("/probe", uid=7)) == []
+    assert await feed(build(), bot, make_update("/nope", uid=7)) == []
+    assert reached == []
+    assert "Yordamchim" in (await feed(build(), bot, make_update("/start")))[0]
+    await feed(build(), bot, make_update("/probe"))
+    assert reached == ["probe"]
+
+
+async def test_run_cleans_up_when_startup_fails(
+    valid_env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """set_my_commands xato bersa: health runner.cleanup() va bot.session.close() chaqiriladi."""
+    import app.main as main_mod
+    from app.core.config import Settings
+
+    runner = MagicMock()
+    runner.cleanup = AsyncMock()
+    session = MagicMock()
+    session.close = AsyncMock()
+
+    class FakeBot:
+        def __init__(self, token: str) -> None:
+            self.session = session
+            self.id = 1
+
+        async def set_my_commands(self, *a: Any, **k: Any) -> None:
+            raise RuntimeError("telegram down")
+
+    monkeypatch.setattr(main_mod, "ensure_schema_current", AsyncMock())
+    monkeypatch.setattr(main_mod, "start_health_server", AsyncMock(return_value=runner))
+    monkeypatch.setattr(main_mod, "Bot", FakeBot)
+    monkeypatch.setattr(main_mod, "build_llm", MagicMock(return_value=(MagicMock(), None, None)))
+    user = MagicMock(id=1, telegram_user_id=42, tz="Asia/Tashkent", locale="uz")
+    repo_cls = MagicMock()
+    repo_cls.return_value.ensure = AsyncMock(return_value=user)
+    uow_cm = MagicMock()
+    uow_cm.__aenter__ = AsyncMock(return_value=MagicMock())
+    uow_cm.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(main_mod, "UserRepository", repo_cls)
+    monkeypatch.setattr(main_mod, "UnitOfWork", MagicMock(return_value=uow_cm))
+    monkeypatch.setattr(main_mod, "create_session_factory", MagicMock())
+    settings = Settings()
+    with pytest.raises(RuntimeError, match="telegram down"):
+        await main_mod.run(settings)
+    runner.cleanup.assert_awaited_once()
+    session.close.assert_awaited_once()

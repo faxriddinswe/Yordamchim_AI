@@ -6,11 +6,13 @@ FAQAT paid tier kalit (free tier ma'lumotni mahsulotni yaxshilashga ishlatadi).
 
 from __future__ import annotations
 
+import aiohttp
+import httpx2
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as gtypes
 
-from app.llm.errors import LLMProviderError
+from app.llm.errors import LLMProviderError, is_maybe_billed
 from app.llm.types import CompletionRequest, CompletionResult, TokenUsage
 
 _LEVELS = {"low": gtypes.ThinkingLevel.LOW, "medium": gtypes.ThinkingLevel.MEDIUM}
@@ -44,9 +46,14 @@ class GeminiProvider:
                 model=request.model, contents=request.user, config=config
             )
         except genai_errors.APIError as exc:
+            code = getattr(exc, "code", None)
             raise LLMProviderError(
-                f"gemini API xatosi: {type(exc).__name__} status={getattr(exc, 'code', None)}"
+                f"gemini API xatosi: {type(exc).__name__} status={code}",
+                maybe_billed=is_maybe_billed(code),
             ) from None
+        except (httpx2.HTTPError, aiohttp.ClientError, TimeoutError, OSError) as exc:
+            # SDK tarmoq/timeout xatolarini o'ramasligi mumkin (httpx2/aiohttp to'g'ridan-to'g'ri)
+            raise LLMProviderError(f"gemini tarmoq xatosi: {type(exc).__name__}") from None
         text = resp.text or ""
         um = resp.usage_metadata
         if um is None:

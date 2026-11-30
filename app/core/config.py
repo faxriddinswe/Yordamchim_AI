@@ -59,6 +59,15 @@ class Settings(BaseSettings):
     llm_max_repair_retries: Annotated[int, Field(ge=0, le=2)] = 1
 
     @model_validator(mode="after")
+    def _check_prod_log_level(self) -> Settings:
+        if self.app_env == "prod" and self.log_level == "DEBUG":
+            raise ValueError(
+                "APP_ENV=prod bo'lganda LOG_LEVEL=DEBUG taqiqlangan (kutubxonalar "
+                "so'rov mazmunini log'ga yozishi mumkin); INFO/WARNING/ERROR tanlang"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _check_llm(self) -> Settings:
         if self.llm_provider is not None:
             key = getattr(self, f"{self.llm_provider}_api_key")

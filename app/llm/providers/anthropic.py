@@ -10,7 +10,7 @@ from typing import Any
 
 import anthropic
 
-from app.llm.errors import LLMProviderError
+from app.llm.errors import LLMProviderError, is_maybe_billed
 from app.llm.types import CompletionRequest, CompletionResult, TokenUsage
 
 
@@ -44,12 +44,14 @@ class AnthropicProvider:
         except anthropic.APIError as exc:
             status = getattr(exc, "status_code", None)
             raise LLMProviderError(
-                f"anthropic API xatosi: {type(exc).__name__} status={status}"
+                f"anthropic API xatosi: {type(exc).__name__} status={status}",
+                maybe_billed=is_maybe_billed(status),
             ) from None
         text = "".join(block.text for block in msg.content if block.type == "text")
         u: Any = msg.usage
         usage = TokenUsage(
-            input_tokens=(u.input_tokens or 0) + (u.cache_creation_input_tokens or 0),
+            input_tokens=u.input_tokens or 0,
+            cache_write_tokens=u.cache_creation_input_tokens or 0,
             cached_input_tokens=u.cache_read_input_tokens or 0,
             output_tokens=u.output_tokens or 0,
         )

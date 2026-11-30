@@ -13,7 +13,10 @@ import json
 import logging
 import re
 import sys
+import traceback
+from collections.abc import Iterable
 from datetime import UTC, datetime
+from types import TracebackType
 from typing import Any
 
 REDACTED = "[REDACTED]"
@@ -47,7 +50,8 @@ _SENSITIVE_KEY_PARTS = (
 
 _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Telegram bot token
-    (re.compile(r"\b\d{5,}:[A-Za-z0-9_-]{20,}\b"), REDACTED),
+    # (URL ichida `/bot<token>/` ham: oldida harf/raqam bo'lmasa, ixtiyoriy `bot` prefiksi bilan)
+    (re.compile(r"(?<![A-Za-z0-9])(?:bot)?\d{5,}:[A-Za-z0-9_-]{20,}"), REDACTED),
     # Authorization / Bearer
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 " + REDACTED),
     # key=value ko'rinishidagi sirlar
@@ -59,7 +63,19 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         r"\1=" + REDACTED,
     ),
     # sk-... uslubidagi API kalitlar
-    (re.compile(r"\b(?:sk|pk|AIza|ghp|gho|github_pat)[-_][A-Za-z0-9_-]{16,}"), REDACTED),
+    # (sk-ant-..., sk-proj-..., sk-...)
+    (re.compile(r"(?<![A-Za-z0-9])(?:sk|pk)-[A-Za-z0-9_-]{16,}"), REDACTED),
+    # Google/Gemini kaliti: `AIza` + ajratuvchisiz ~35 belgi
+    (re.compile(r"(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{30,}"), REDACTED),
+    (re.compile(r"(?<![A-Za-z0-9])(?:ghp|gho|ghs|ghu|github_pat)_[A-Za-z0-9_]{16,}"), REDACTED),
+    # umuman uzun sir-ga o'xshash token (>=32 belgi, harf va raqam aralash)
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9_+/=-])(?=[A-Za-z0-9_+/=-]*[A-Za-z])(?=[A-Za-z0-9_+/=-]*\d)"
+            r"[A-Za-z0-9_+/=-]{32,}(?![A-Za-z0-9_+/=-])"
+        ),
+        REDACTED,
+    ),
     # karta-ga o'xshash 13-19 raqam (bo'shliq/chiziq bilan)
     (re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)"), "[CARD]"),
     # telefon: +998 90 123 45 67 va h.k.
@@ -77,7 +93,41 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 _RESERVED = set(logging.LogRecord("", 0, "", 0, "", (), None).__dict__) | {"message", "asctime"}
 
 
+MAX_FRAMES = 25
+
+
+def traceback_frames(tb: TracebackType | None) -> list[str]:
+    """Traceback freymlari: `file:line:funksiya`. Istisno xabari va kod satrlari YO'Q
+    (ular foydalanuvchi kontenti/sirni tutishi mumkin); production'da xato joyini topish uchun."""
+    frames = []
+    for fs in traceback.extract_tb(tb)[-MAX_FRAMES:]:
+        parts = fs.filename.replace("\\", "/").split("/")
+        frames.append(f"{'/'.join(parts[-2:])}:{fs.lineno}:{fs.name}")
+    return frames
+
+
+def exception_frames(exc: BaseException) -> list[str]:
+    return traceback_frames(exc.__traceback__)
+
+
+_known_secrets: list[str] = []
+
+
+def register_secrets(values: Iterable[str]) -> None:
+    """Runtime'da ma'lum sir qiymatlarini (kamida 8 belgi) literal sifatida maskalaydi."""
+    for v in values:
+        if len(v) >= 8 and v not in _known_secrets:
+            _known_secrets.append(v)
+    _known_secrets.sort(key=len, reverse=True)
+
+
+def clear_secrets() -> None:
+    _known_secrets.clear()
+
+
 def redact_text(text: str) -> str:
+    for secret in _known_secrets:
+        text = text.replace(secret, REDACTED)
     for pattern, repl in _PATTERNS:
         text = pattern.sub(repl, text)
     return text
@@ -128,13 +178,28 @@ class JsonFormatter(logging.Formatter):
             if key not in _RESERVED:
                 data[key] = value
         if record.exc_info and record.exc_info[0] is not None:
-            # Faqat xato turi; matn/stack qiymatlari sezgir ma'lumot tutishi mumkin.
+            # Faqat xato turi va freymlar (file:line:func). Istisno matni va traceback matni
+            # (xabar, kod satrlari, lokal qiymatlar) YOZILMAYDI: sezgir ma'lumot tutishi mumkin.
             data["exc_type"] = record.exc_info[0].__name__
-            data["exc"] = redact_text(self.formatException(record.exc_info))
+            data["exc_frames"] = traceback_frames(record.exc_info[2])
         return json.dumps(data, ensure_ascii=False, default=str)
 
 
-def setup_logging(level: str = "INFO", stream: Any = None) -> None:
+_NOISY_LIBS = ("anthropic", "openai", "httpx", "httpcore", "aiohttp", "google", "google_genai")
+
+
+def setup_logging(
+    level: str = "INFO",
+    stream: Any = None,
+    *,
+    prod: bool = False,
+    secrets: Iterable[str] = (),
+) -> None:
+    """`prod=True` da daraja kamida INFO (DEBUG ham clamp); kutubxonalar har doim >= WARNING."""
+    register_secrets(secrets)
+    numeric = logging.getLevelNamesMapping()[level]
+    if prod:
+        numeric = max(numeric, logging.INFO)
     handler = logging.StreamHandler(stream if stream is not None else sys.stdout)
     handler.setFormatter(JsonFormatter())
     handler.addFilter(RedactionFilter())
@@ -142,8 +207,11 @@ def setup_logging(level: str = "INFO", stream: Any = None) -> None:
     for h in list(root.handlers):
         root.removeHandler(h)
     root.addHandler(handler)
-    root.setLevel(level)
+    root.setLevel(numeric)
     # aiogram DEBUG'da update tanasini chiqaradi; INFO'dan past ruxsat bermaymiz.
-    logging.getLogger("aiogram").setLevel(max(logging.getLevelNamesMapping()[level], logging.INFO))
+    logging.getLogger("aiogram").setLevel(max(numeric, logging.INFO))
     logging.getLogger("aiosqlite").setLevel(logging.WARNING)
     logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)  # SQL parametrlari
+    # LLM/HTTP SDK'lar DEBUG'da to'liq so'rov (prompt) va URL (token) yozadi.
+    for name in _NOISY_LIBS:
+        logging.getLogger(name).setLevel(max(numeric, logging.WARNING))

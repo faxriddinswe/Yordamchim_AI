@@ -93,8 +93,11 @@ class EmailItemIn(BaseModel):
     snippet: Annotated[str, Field(max_length=500)]
 
 
+MAX_EMAIL_BATCH = 10  # router.max_output_tokens yuqori chegarasi (security L-4)
+
+
 class EmailBatchInput(BaseModel):
-    items: Annotated[list[EmailItemIn], Field(min_length=1, max_length=10)]
+    items: Annotated[list[EmailItemIn], Field(min_length=1, max_length=MAX_EMAIL_BATCH)]
 
 
 class EmailItemOut(LLMModel):
@@ -117,9 +120,12 @@ class VacancyIn(BaseModel):
     description: Annotated[str, Field(max_length=1500)]
 
 
+MAX_VACANCY_BATCH = 5
+
+
 class VacancyBatchInput(BaseModel):
     resume_summary: Annotated[str, Field(max_length=2000)]
-    vacancies: Annotated[list[VacancyIn], Field(min_length=1, max_length=5)]
+    vacancies: Annotated[list[VacancyIn], Field(min_length=1, max_length=MAX_VACANCY_BATCH)]
 
 
 class VacancyScoreOut(LLMModel):

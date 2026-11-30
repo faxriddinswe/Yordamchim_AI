@@ -50,11 +50,24 @@ Muhim nuanslar (llm-engineer uchun):
 - Gemini **free tier** ma'lumotni mahsulotni yaxshilash uchun ishlatadi ("Content used to improve our products") — email/moliya ma'lumoti bilan **taqiqlangan**. Faqat paid tier (billing yoqilgan) kalit.
 - Har provayderning ma'lumot saqlash/ta'lim siyosati `SECURITY.md` da.
 
+### 3a. Thinking headroom (max_tokens)
+Strict `max_tokens` thinking/reasoning tokenlarini ham o'z ichiga oladi, shuning uchun qisqa JSON chiqishi ham `finish=length` bilan kesilishi mumkin. Barcha qo'llab-quvvatlanadigan modellar thinking ishlatadi (Claude 5.x adaptive, gpt-5 reasoning, Gemini 3), shuning uchun headroom'ni butunlay olib tashlab bo'lmaydi. Qaror (`router.THINKING_HEADROOM_TOKENS`): effort'ga mos tier bo'yicha, cheap (`effort=low`) +300 (COSTS.md ~300 farazi), strong (`medium`) +600; batchda element soniga ko'paytirilmaydi, chaqiruvga BIR marta. Bu faqat shift: to'lov haqiqiy sarfga, shuning uchun narx oshmaydi. # VERIFY: 1-oy `llm_usage` loglari (`invalid_json` + truncated ulushi) bilan to'g'rilanadi.
+
 ### 4. Byudjet
 - `LLM_MONTHLY_BUDGET_USD` (standart 3), oy = Asia/Tashkent kalendar oyi.
 - 80% -> owner'ga bir martalik ogohlantirish.
 - 100% -> "nomuhim" tasklar (`email_classify_summarize` LLM qismi, `vacancy_score`, `cover_letter`, `day_summary`) o'chadi va qoidaviy fallback ishlaydi (email: faqat lokal filtr + "tasniflanmagan"; jobs: faqat qoidaviy filtr natijasi). "Kritik" tasklar (`intent_classify`, `reminder_parse`, `finance_parse`, STT) `LLM_HARD_CAP_USD` (standart 5) gacha ishlaydi.
 - `/cost` buyrug'i: shu oy sarf, task bo'yicha taqsimot, kesh hit %, prognoz.
+
+### 5. Byudjet poygasi, parallellik va tezlik (security M-7, 2026-11-30)
+Muammo: `check()` sarfni o'qiydi, yozuv javobdan keyin; parallel chaqiruvlar hard cap'dan N x narxga oshishi mumkin edi.
+Qaror (rad etilgan: faqat semaphore; faqat DB lock - provayder chaqiruvi davomida ushlab bo'lmaydi):
+- `BudgetGuard.reserve()` lock ostida `check` + parvozdagi chaqiruvlarning TAXMINIY narxini (kirish ~ belgi/2 token + to'liq `max_output_tokens`, `pricing.estimate_cost_micros`) xotirada rezerv qiladi; `release()` usage yozilgandan keyin `finally` da. Hard cap qoidasi: `spent + reserved + estimate <= hard_cap` (hech qachon oshmaydi); yumshoq byudjet: `spent + reserved >= budget` (bitta chaqiruvgacha oshishi mumkin, nomuhim task uchun qabul qilindi).
+- Har urinish (repair retry ham) alohida rezerv: retry oldidan byudjet qayta tekshiriladi.
+- `LLMService`: `asyncio.Semaphore(2)` (bir vaqtda <= 2 provayder chaqiruvi) va owner uchun sliding-window limiter 20 chaqiruv/daqiqa (`LLMRateLimited`, `app/llm/limits.py`). Keshdan javob va bloklangan chaqiruv limitga kirmaydi (limit faqat provayder urinishlariga).
+- Cheklov: rezerv va limiter jarayon xotirasida (bitta process); restartda nolga tushadi, haqiqiy sarf esa DB'da. Ko'p process bo'lsa DB-darajali rezerv kerak.
+- Xatoda narx (L-2): `LLMProviderError.usage` bo'lsa aniq; yo'q va `maybe_billed` (timeout/5xx/tarmoq) bo'lsa taxminiy narx (konservativ) yoziladi; 4xx (408 dan tashqari) bepul.
+- Kirish chegarasi: `<input-ID>` delimiter har chaqiruvda tasodifiy (system prompt statik, ID user xabarida; kesh kalitida yo'q); sezgir ma'lumot `app/llm/sanitize.py` da majburiy maskalanadi (M-4); kesh kaliti HMAC (`APP_ENCRYPTION_KEY` dan hosil qilingan tuz, L-6).
 
 ## Rad etilgan variantlar
 - LiteLLM kabi umumiy proxy kutubxona: katta bog'liqlik yuzasi, narx jadvalini o'zi boshqaradi, supply-chain xavfi; bizga 3 adapter ~150 qator yetarli.

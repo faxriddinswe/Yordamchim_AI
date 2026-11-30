@@ -22,7 +22,7 @@ services:
     pids_limit: 256
     read_only: true
     tmpfs:
-      - /tmp:size=64m
+      - /tmp:size=64m,noexec,nosuid,nodev
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true

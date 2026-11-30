@@ -23,10 +23,18 @@ def to_local(dt: datetime, tz: ZoneInfo = TASHKENT) -> datetime:
 
 
 def local_to_utc(naive_local: datetime, tz: ZoneInfo = TASHKENT) -> datetime:
-    """Mahalliy (naive) devor vaqtini UTC'ga o'tkazadi (foydalanuvchi kiritgan '09:00')."""
+    """Mahalliy (naive) devor vaqtini UTC'ga o'tkazadi (foydalanuvchi kiritgan '09:00').
+
+    DST qoidasi (Asia/Tashkent'da DST yo'q, lekin boshqa `tz` berilishi mumkin):
+    - fold (soat orqaga suriladi, vaqt ikki marta bo'ladi): BIRINCHI marta (fold=0, yozgi
+      offset) tanlanadi;
+    - gap (soat oldinga suriladi, vaqt mavjud emas): vaqt bo'shliq uzunligicha OLDINGA suriladi
+      (masalan 02:30 -> 03:30), ya'ni eslatma kechikmaydi va o'tib ketmaydi.
+    """
     if naive_local.tzinfo is not None:
         raise ValueError("naive mahalliy vaqt kutilgan")
-    return naive_local.replace(tzinfo=tz).astimezone(UTC)
+    # fold=0 aniq: gap'da gap'dan OLDINGI offset ishlatiladi (-> oldinga siljish), fold'da birinchi.
+    return naive_local.replace(tzinfo=tz, fold=0).astimezone(UTC)
 
 
 def local_date(dt: datetime, tz: ZoneInfo = TASHKENT) -> date:

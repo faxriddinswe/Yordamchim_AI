@@ -10,13 +10,14 @@ from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, Router
 from aiogram.exceptions import TelegramUnauthorizedError
+from aiohttp import web
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.bot.commands import CommandRegistry
 from app.bot.cost_reporter import LLMCostReporter
 from app.bot.handlers.cost import build_cost_router
 from app.bot.i18n import t
-from app.bot.middlewares.owner_only import OwnerOnlyMiddleware
+from app.bot.middlewares.owner_only import OwnerOnlyMiddleware, derive_hash_key
 from app.bot.notifications import make_budget_hook
 from app.bot.router import build_registry, build_root_router
 from app.core.clock import SystemClock
@@ -79,49 +80,70 @@ async def run(settings: Settings) -> None:
         )
         health = HealthService()
         health.register("db", db_check(engine))
-        runner = await start_health_server(health, settings.health_host, settings.health_port)
-
-        bot = Bot(token=settings.telegram_bot_token.get_secret_value())
-        clock = SystemClock()
-        llm, usage_recorder, budget_guard = build_llm(
-            settings,
-            factory,
-            clock,
-            notify=make_budget_hook(bot, settings.owner_telegram_id, ctx.locale),
-        )
-        registry = build_registry()
-        reporter = LLMCostReporter(
-            factory,
-            clock,
-            budget_usd=settings.llm_monthly_budget_usd,
-            hard_cap_usd=settings.llm_hard_cap_usd,
-            llm_enabled=not isinstance(llm, DisabledLLM),
-        )
-        dp = build_dispatcher(
-            OwnerOnlyMiddleware(settings.owner_telegram_id, ctx),
-            health,
-            registry,
-            extra=[build_cost_router(reporter, registry)],
-            llm=llm,
-            usage_recorder=usage_recorder,
-            budget_guard=budget_guard,
-        )
-        await bot.set_my_commands(
-            registry.to_bot_commands({c.name: t(c.description_key) for c in registry.all()})
-        )
-        log.info("bot_starting", extra={"event": "app.start", "env": settings.app_env})
+        runner: web.AppRunner | None = None
+        bot: Bot | None = None
         try:
-            await dp.start_polling(bot)
+            runner = await start_health_server(health, settings.health_host, settings.health_port)
+            bot = Bot(token=settings.telegram_bot_token.get_secret_value())
+            clock = SystemClock()
+            llm, usage_recorder, budget_guard = build_llm(
+                settings,
+                factory,
+                clock,
+                notify=make_budget_hook(bot, settings.owner_telegram_id, ctx.locale),
+            )
+            registry = build_registry()
+            reporter = LLMCostReporter(
+                factory,
+                clock,
+                budget_usd=settings.llm_monthly_budget_usd,
+                hard_cap_usd=settings.llm_hard_cap_usd,
+                llm_enabled=not isinstance(llm, DisabledLLM),
+            )
+            dp = build_dispatcher(
+                OwnerOnlyMiddleware(
+                    settings.owner_telegram_id,
+                    ctx,
+                    hash_key=derive_hash_key(settings.app_encryption_key.get_secret_value()),
+                ),
+                health,
+                registry,
+                extra=[build_cost_router(reporter, registry)],
+                llm=llm,
+                usage_recorder=usage_recorder,
+                budget_guard=budget_guard,
+            )
+            await bot.set_my_commands(
+                registry.to_bot_commands({c.name: t(c.description_key) for c in registry.all()})
+            )
+            log.info("bot_starting", extra={"event": "app.start", "env": settings.app_env})
+            # Faqat kerakli update turlari (inline_query, chat_member va h.k. kelmaydi).
+            await dp.start_polling(bot, allowed_updates=["message", "callback_query"])
         finally:
-            await bot.session.close()
-            await runner.cleanup()
+            if bot is not None:
+                await bot.session.close()
+            if runner is not None:
+                await runner.cleanup()
     finally:
         await engine.dispose()
 
 
+def _runtime_secrets(settings: Settings) -> list[str]:
+    values = [
+        settings.telegram_bot_token,
+        settings.app_encryption_key,
+        settings.anthropic_api_key,
+        settings.openai_api_key,
+        settings.gemini_api_key,
+    ]
+    return [v.get_secret_value() for v in values if v is not None]
+
+
 def main() -> None:
     settings = load_settings_or_exit()
-    setup_logging(settings.log_level)
+    setup_logging(
+        settings.log_level, prod=settings.app_env == "prod", secrets=_runtime_secrets(settings)
+    )
     try:
         asyncio.run(run(settings))
     except AppError as exc:

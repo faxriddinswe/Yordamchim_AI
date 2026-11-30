@@ -6,7 +6,13 @@ import pytest
 from app.core.clock import FixedClock
 from app.core.db import UnitOfWork
 from app.core.models import AuditLog, PendingAction, User
-from app.core.repositories import AuditRepository, SettingsRepository, UserRepository
+from app.core.repositories import (
+    AuditRepository,
+    PendingActionRepository,
+    SettingsRepository,
+    UserRepository,
+    new_pending_id,
+)
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -102,3 +108,73 @@ async def test_audit_and_fk_enforced(
                     id="x", user_id=9999, kind="k", payload={}, expires_at=clock.now_utc()
                 )
             )
+
+
+async def test_pending_id_format_and_callback_fits() -> None:
+    from app.bot.keyboards.confirm import ConfirmAction, ConfirmCb
+
+    ids = {new_pending_id() for _ in range(200)}
+    assert len(ids) == 200
+    for i in ids:
+        assert len(i) == 12
+        assert set(i) <= set("abcdefghijklmnopqrstuvwxyz234567")
+    worst = ConfirmCb(action=ConfirmAction.CONFIRM, pending_id=i, owner_id=2**62).pack()
+    assert len(worst.encode()) <= 64
+
+
+async def test_pending_claim_once_and_scoped(
+    session_factory: async_sessionmaker[AsyncSession], clock: FixedClock
+) -> None:
+    async with UnitOfWork(session_factory) as uow:
+        users = UserRepository(uow.session, clock)
+        u1 = await users.ensure(1, tz="Asia/Tashkent", locale="uz")
+        u2 = await users.ensure(2, tz="Asia/Tashkent", locale="uz")
+        repo = PendingActionRepository(uow.session, clock)
+        pid = await repo.create(u1.id, "note.save", {"k": [1]})
+    async with UnitOfWork(session_factory) as uow:
+        repo = PendingActionRepository(uow.session, clock)
+        assert await repo.claim(u2.id, pid) is None  # begona user
+        assert await repo.claim(u1.id, "nonexistent1") is None
+        got = await repo.claim(u1.id, pid)
+        assert got is not None
+        assert (got.kind, got.payload, got.user_id) == ("note.save", {"k": [1]}, u1.id)
+        assert await repo.claim(u1.id, pid) is None  # ikkinchi marta
+    async with UnitOfWork(session_factory) as uow:
+        assert await PendingActionRepository(uow.session, clock).claim(u1.id, pid) is None
+
+
+async def test_pending_claim_concurrent_only_one_wins(
+    session_factory: async_sessionmaker[AsyncSession], clock: FixedClock
+) -> None:
+    import asyncio
+
+    async with UnitOfWork(session_factory) as uow:
+        u = await UserRepository(uow.session, clock).ensure(1, tz="Asia/Tashkent", locale="uz")
+        pid = await PendingActionRepository(uow.session, clock).create(u.id, "k", {})
+
+    async def attempt() -> bool:
+        async with UnitOfWork(session_factory) as uow:
+            return await PendingActionRepository(uow.session, clock).claim(u.id, pid) is not None
+
+    results = await asyncio.gather(*(attempt() for _ in range(5)), return_exceptions=True)
+    assert [r for r in results if r is True] == [True]
+    assert all(r is True or r is False or isinstance(r, Exception) for r in results)
+
+
+async def test_pending_expiry_and_purge(
+    session_factory: async_sessionmaker[AsyncSession], clock: FixedClock
+) -> None:
+    async with UnitOfWork(session_factory) as uow:
+        u = await UserRepository(uow.session, clock).ensure(1, tz="Asia/Tashkent", locale="uz")
+        repo = PendingActionRepository(uow.session, clock)
+        short = await repo.create(u.id, "k", {}, ttl=timedelta(minutes=5))
+        live = await repo.create(u.id, "k", {}, ttl=timedelta(hours=1))
+        used = await repo.create(u.id, "k", {})
+        assert await repo.claim(u.id, used) is not None
+    clock.advance(timedelta(minutes=5))  # expires_at == now -> eskirgan
+    async with UnitOfWork(session_factory) as uow:
+        repo = PendingActionRepository(uow.session, clock)
+        assert await repo.claim(u.id, short) is None
+        assert await repo.purge_expired() == 2  # short (muddati o'tgan) + used
+        assert await repo.purge_expired() == 0
+        assert await repo.claim(u.id, live) is not None

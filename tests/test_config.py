@@ -77,3 +77,17 @@ def test_exit_code_1(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixt
     assert ei.value.code == 1
     assert "TELEGRAM_BOT_TOKEN" in capsys.readouterr().err
     config.get_settings.cache_clear()
+
+
+def test_prod_rejects_debug_log_level(
+    valid_env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("APP_ENV", "prod")
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    with pytest.raises(Exception, match="LOG_LEVEL=DEBUG taqiqlangan"):
+        load_settings()
+    monkeypatch.setenv("LOG_LEVEL", "INFO")
+    assert load_settings().app_env == "prod"
+    monkeypatch.setenv("APP_ENV", "dev")
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    assert load_settings().log_level == "DEBUG"

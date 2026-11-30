@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.clock import Clock
 from app.core.config import Settings
 from app.llm.budget import BudgetEvent, BudgetGuard, NotifyHook
-from app.llm.cache import LLMCacheStore
+from app.llm.cache import LLMCacheStore, derive_cache_salt, purge_expired_llm_cache
 from app.llm.client import DisabledLLM, LLMClient
 from app.llm.cost import CostReport, cost_report
 from app.llm.errors import (
@@ -18,6 +18,7 @@ from app.llm.errors import (
     LLMDisabled,
     LLMError,
     LLMProviderError,
+    LLMRateLimited,
 )
 from app.llm.providers.factory import create_provider
 from app.llm.router import Router
@@ -35,11 +36,13 @@ __all__ = [
     "LLMDisabled",
     "LLMError",
     "LLMProviderError",
+    "LLMRateLimited",
     "LLMService",
     "TaskName",
     "Tier",
     "build_llm",
     "cost_report",
+    "purge_expired_llm_cache",
 ]
 
 
@@ -75,5 +78,6 @@ def build_llm(
         clock=clock,
         max_repair_retries=settings.llm_max_repair_retries,
         cache_ttl=ttl,
+        key_salt=derive_cache_salt(settings.app_encryption_key.get_secret_value()),
     )
     return service, usage, budget

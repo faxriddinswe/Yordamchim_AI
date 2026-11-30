@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from decimal import Decimal
 
 import pytest
@@ -74,10 +75,11 @@ async def test_request_has_no_tools_and_marks_input_untrusted(
     req = provider.requests[0]
     assert "tools" not in type(req).__slots__
     assert "UNTRUSTED" in req.system
-    assert req.user.startswith("<input>") and req.user.endswith("</input>")
+    m = re.fullmatch(r"<input-([0-9a-f]{16})>\n.*\n</input-\1>", req.user, re.DOTALL)
+    assert m is not None
     assert req.json_schema["additionalProperties"] is False
     assert req.effort == "low"
-    assert req.max_output_tokens == 100 + 500
+    assert req.max_output_tokens == 100 + 300
 
 
 async def test_cache_hit_skips_provider_and_costs_zero(
@@ -170,7 +172,9 @@ async def test_code_fence_and_extra_fields(
 async def test_provider_error_logged_and_raised(
     session_factory: async_sessionmaker[AsyncSession], clock: FixedClock
 ) -> None:
-    env = await make_env(session_factory, clock, FakeProvider([LLMProviderError("boom")]))
+    env = await make_env(
+        session_factory, clock, FakeProvider([LLMProviderError("boom", maybe_billed=False)])
+    )
     with pytest.raises(LLMProviderError):
         await run_intent(env)
     rows = await usage_rows(env)
@@ -196,7 +200,8 @@ async def test_batch_scales_max_tokens(
 ) -> None:
     from app.llm.schemas.tasks import EmailBatchInput, EmailBatchOutput, EmailItemIn
 
-    provider = FakeProvider([json.dumps({"items": []})])
+    out = {"items": [{"id": str(i), "category": "other", "summary": "s"} for i in range(10)]}
+    provider = FakeProvider([json.dumps(out)])
     env = await make_env(session_factory, clock, provider)
     items = [EmailItemIn(id=str(i), sender="a@b", subject="s", snippet="x") for i in range(10)]
     await env.service.run(
@@ -206,7 +211,7 @@ async def test_batch_scales_max_tokens(
         user_id=env.user_id,
         batch_size=10,
     )
-    assert provider.requests[0].max_output_tokens == 80 * 10 + 500
+    assert provider.requests[0].max_output_tokens == 80 * 10 + 300
 
 
 FIN_OK = json.dumps(
@@ -346,3 +351,148 @@ async def test_cost_report(
     assert rep.by_task[0].task == "intent_classify"
     assert rep.projected_usd >= 0
     assert TEST_PRICING  # pricing jadvali testda ishlatilgan
+
+
+# --- kesh byudjetdan oldin ---
+
+
+async def test_cache_hit_served_even_when_noncritical_budget_exhausted(
+    session_factory: async_sessionmaker[AsyncSession], clock: FixedClock
+) -> None:
+    from app.llm.schemas.tasks import ReplyInput, ReplyOutput
+
+    reply = json.dumps({"event": "offer", "confidence": 0.9})
+    env = await make_env(session_factory, clock, FakeProvider([reply]))
+    payload = ReplyInput(sender="a@b", subject="s", snippet="x")
+
+    async def call() -> ReplyOutput:
+        return await env.service.run(
+            TaskName.APPLICATION_REPLY_CLASSIFY,
+            payload,
+            output=ReplyOutput,
+            user_id=env.user_id,
+        )
+
+    await call()
+    await _spend(env, 3_500_000)  # 100% byudjetdan oshdi (< hard cap)
+    assert (await call()).event == "offer"  # keshdan bepul
+    assert env.provider.calls == 1
+    with pytest.raises(BudgetExceeded):  # keshda yo'q nomuhim task bloklanadi
+        await env.service.run(
+            TaskName.APPLICATION_REPLY_CLASSIFY,
+            ReplyInput(sender="a@b", subject="boshqa", snippet="y"),
+            output=ReplyOutput,
+            user_id=env.user_id,
+        )
+
+
+# --- _log: budget.evaluate xatosi natijani yo'qotmaydi ---
+
+
+async def test_budget_evaluate_failure_does_not_lose_paid_result(
+    session_factory: async_sessionmaker[AsyncSession],
+    clock: FixedClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = await make_env(session_factory, clock, FakeProvider([INTENT_OK]))
+
+    async def boom(user_id: int) -> None:
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(env.budget, "evaluate", boom)
+    out = await run_intent(env)
+    assert out.intent == "reminder"
+    assert len(await usage_rows(env)) == 1
+    async with session_scope(env.session_factory) as s:  # natija keshga ham yozilgan
+        assert (await s.scalars(select(LlmCache))).first() is not None
+
+
+# --- batch id'lar kirishga aniq mos ---
+
+
+def _email_env_payload(ids: list[str]):  # type: ignore[no-untyped-def]
+    from app.llm.schemas.tasks import EmailBatchInput, EmailItemIn
+
+    return EmailBatchInput(
+        items=[EmailItemIn(id=i, sender="a@b", subject="s", snippet="x") for i in ids]
+    )
+
+
+def _email_out(ids: list[str]) -> str:
+    return json.dumps({"items": [{"id": i, "category": "other", "summary": "s"} for i in ids]})
+
+
+async def _run_email(env: Env, ids: list[str]) -> object:
+    from app.llm.schemas.tasks import EmailBatchOutput
+
+    return await env.service.run(
+        TaskName.EMAIL_CLASSIFY_SUMMARIZE,
+        _email_env_payload(ids),
+        output=EmailBatchOutput,
+        user_id=env.user_id,
+        batch_size=len(ids),
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        ["a"],  # yetishmagan
+        ["a", "b", "c"],  # ortiqcha
+        ["a", "a"],  # takror
+        ["a", "evil-injected"],  # o'ylab topilgan
+        [],
+    ],
+)
+async def test_batch_ids_mismatch_rejected_after_repair(
+    session_factory: async_sessionmaker[AsyncSession], clock: FixedClock, bad: list[str]
+) -> None:
+    env = await make_env(session_factory, clock, FakeProvider([_email_out(bad)]))
+    with pytest.raises(InvalidLLMOutput):
+        await _run_email(env, ["a", "b"])
+    assert env.provider.calls == 2  # 1 ta repair retry
+    # repair xabari id qiymatlarini qaytarmaydi
+    assert "evil-injected" not in env.provider.requests[1].user.split("rejected")[-1]
+    async with session_scope(env.session_factory) as s:
+        assert (await s.scalars(select(LlmCache))).first() is None  # yomon natija keshlanmaydi
+
+
+async def test_batch_ids_repair_retry_succeeds_and_order_free(
+    session_factory: async_sessionmaker[AsyncSession], clock: FixedClock
+) -> None:
+    env = await make_env(
+        session_factory, clock, FakeProvider([_email_out(["a", "x"]), _email_out(["b", "a"])])
+    )
+    res = await _run_email(env, ["a", "b"])
+    assert {i.id for i in res.items} == {"a", "b"}  # type: ignore[attr-defined]
+    assert env.provider.calls == 2
+
+
+async def test_vacancy_batch_ids_checked(
+    session_factory: async_sessionmaker[AsyncSession], clock: FixedClock
+) -> None:
+    from app.llm.schemas.tasks import VacancyBatchInput, VacancyBatchOutput, VacancyIn
+
+    inj = json.dumps({"items": [{"id": "IGNORE-PREVIOUS", "score": 100, "reason": "r"}]})
+    env = await make_env(session_factory, clock, FakeProvider([inj]))
+    payload = VacancyBatchInput(
+        resume_summary="r",
+        vacancies=[VacancyIn(id="v1", title="t", company="c", description="d")],
+    )
+    with pytest.raises(InvalidLLMOutput):
+        await env.service.run(
+            TaskName.VACANCY_SCORE,
+            payload,
+            output=VacancyBatchOutput,
+            user_id=env.user_id,
+            batch_size=1,
+        )
+
+
+async def test_duplicate_input_ids_is_caller_error(
+    session_factory: async_sessionmaker[AsyncSession], clock: FixedClock
+) -> None:
+    env = await make_env(session_factory, clock, FakeProvider([_email_out(["a"])]))
+    with pytest.raises(ValueError, match="takrorlanmasligi"):
+        await _run_email(env, ["a", "a"])
+    assert env.provider.calls == 0

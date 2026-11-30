@@ -1,0 +1,12 @@
+version: 2
+updates:
+  - package-ecosystem: "uv"   # uv.lock; pyproject.toml bilan
+    directory: "/"
+    schedule: { interval: "weekly", day: "monday", time: "07:00", timezone: "Asia/Tashkent" }
+    open-pull-requests-limit: 5
+  - package-ecosystem: "github-actions"   # SHA-pinlangan action'lar (izohdagi versiya yangilanadi)
+    directory: "/"
+    schedule: { interval: "weekly", day: "monday", time: "07:00", timezone: "Asia/Tashkent" }
+  - package-ecosystem: "docker"   # docker/Dockerfile digest'lari
+    directory: "/docker"
+    schedule: { interval: "weekly", day: "monday", time: "07:00", timezone: "Asia/Tashkent" }

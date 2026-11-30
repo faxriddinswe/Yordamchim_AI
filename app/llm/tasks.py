@@ -23,6 +23,11 @@ class TaskSpec:
     prompt_version: str = "v1"
     per_item: bool = False  # batch: max tokens = max_output_tokens * batch_size
     cacheable: bool = True
+    # batch: kirish payload'idagi element ro'yxati maydoni; chiqishdagi `items[].id` ular bilan
+    # AYNAN mos kelishi service darajasida majburiy tekshiriladi.
+    input_items_field: str | None = None
+    # batch yuqori chegarasi (kirish sxemasi max_length bilan bir xil); router clamp qiladi
+    max_batch: int = 1
 
     @property
     def prompt_path(self) -> Path:
@@ -43,6 +48,8 @@ _SPECS = (
         s.EmailBatchOutput,
         critical=False,
         per_item=True,
+        input_items_field="items",
+        max_batch=s.MAX_EMAIL_BATCH,
     ),
     TaskSpec(
         TaskName.VACANCY_SCORE,
@@ -51,6 +58,8 @@ _SPECS = (
         s.VacancyBatchOutput,
         critical=False,
         per_item=True,
+        input_items_field="vacancies",
+        max_batch=s.MAX_VACANCY_BATCH,
     ),
     # ADR'da kritik/nomuhim ro'yxatida yo'q: qoidaviy fallback bor, shuning uchun nomuhim
     TaskSpec(TaskName.APPLICATION_REPLY_CLASSIFY, Tier.CHEAP, 100, s.ReplyOutput, critical=False),

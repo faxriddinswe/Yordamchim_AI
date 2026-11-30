@@ -2,8 +2,8 @@
 
 callback_data: `cf:<action>:<pending_id>:<owner_id>`; Telegram chegarasi 64 bayt (aiogram
 `pack()` oshsa ValueError beradi). Payload callback'da emas: faqat `pending_actions.id`
-(ARCHITECTURE 6.1). `owner_id` = ichki `users.id`; handler `OwnerBoundFilter` bilan tekshiradi
-(OwnerOnlyMiddleware'ga qo'shimcha, ikkinchi himoya qatlami).
+(String(16), base32; ARCHITECTURE 6.1). `owner_id` = ichki `users.id`; handler
+`OwnerBoundFilter` bilan tekshiradi (OwnerOnlyMiddleware'ga qo'shimcha, ikkinchi himoya qatlami).
 """
 
 from __future__ import annotations
@@ -28,12 +28,12 @@ class ConfirmAction(StrEnum):
 
 class ConfirmCb(CallbackData, prefix="cf"):
     action: ConfirmAction
-    pending_id: int
+    pending_id: str
     owner_id: int
 
 
 def confirm_keyboard(
-    pending_id: int, owner_id: int, *, locale: str = "uz", with_edit: bool = True
+    pending_id: str, owner_id: int, *, locale: str = "uz", with_edit: bool = True
 ) -> InlineKeyboardMarkup:
     def btn(action: ConfirmAction, key: str) -> InlineKeyboardButton:
         cb = ConfirmCb(action=action, pending_id=pending_id, owner_id=owner_id)

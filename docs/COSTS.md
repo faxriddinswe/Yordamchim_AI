@@ -70,6 +70,9 @@ Boshqa provayderlarda xuddi shu hajm (taxminiy):
 - Eng yomon holat: VPS $6.37 + $5 = **$11.37** (QQS'siz). Kutilgan holat ~$8.
 - `/cost` buyrug'i haqiqiy sarfni `llm_usage` dan ko'rsatadi; 1-oy oxirida farazlar haqiqiy ma'lumot bilan qayta hisoblanadi (llm-engineer + solution-architect).
 
+- Thinking headroom (max_tokens shifti, narx emas): cheap +300, strong +600 token, batchda bir marta (ADR-0004 3a). Haqiqiy sarf `llm_usage` da; shift faqat kesilishdan saqlaydi.
+- Kesh keshlangan javobni byudjet tekshiruvidan OLDIN beradi: 100% byudjetda ham bepul keshdan javob qaytadi.
+
 ## 6. Manbalar (tekshirilgan 2026-11-30)
 - Anthropic: https://platform.claude.com/docs/en/about-claude/pricing — Haiku 5.5 $0.10 / $0.50 (<=100k prompt; >100k: $0.50 / $2.50), Sonnet 5.5 $2 / $10, Batch -50%.
 - OpenAI: https://developers.openai.com/api/docs/pricing — gpt-5-nano $0.05 / $0.40, gpt-5-mini $0.25 / $2.00, gpt-4o-mini-transcribe $0.003/daq, whisper $0.006/daq.

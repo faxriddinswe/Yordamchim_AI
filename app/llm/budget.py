@@ -65,14 +65,40 @@ class BudgetGuard:
         self._hard = hard_cap_usd
         self._notify = notify
         self._lock = asyncio.Lock()
+        self._reserve_lock = asyncio.Lock()
+        self._reserved = 0  # parvozdagi (hali yozilmagan) chaqiruvlarning taxminiy narxi, mikro-$
 
-    async def check(self, spec: TaskSpec, *, user_id: int) -> None:
-        """Byudjet tugagan bo'lsa `BudgetExceeded`. Hech narsa yozmaydi."""
-        spent = await self._usage.month_spend_micros(user_id)
-        if spent >= usd_to_micros(self._hard):
+    @property
+    def reserved_micros(self) -> int:
+        return self._reserved
+
+    async def check(self, spec: TaskSpec, *, user_id: int, estimate_micros: int = 0) -> None:
+        """Byudjet tugagan bo'lsa `BudgetExceeded`. Hech narsa yozmaydi.
+
+        Parvozdagi rezervlar sarfga qo'shiladi. Qattiq limit: `spent + reserved + estimate`
+        limitdan OSHMASLIGI shart (parallel chaqiruvlar hard cap'dan o'tolmaydi). Yumshoq
+        (oylik byudjet): `spent + reserved >= budget` (bitta chaqiruv narxicha oshishi mumkin).
+        """
+        spent = await self._usage.month_spend_micros(user_id) + self._reserved
+        if spent + estimate_micros > usd_to_micros(self._hard) or spent >= usd_to_micros(
+            self._hard
+        ):
             raise BudgetExceeded("LLM qattiq limiti (LLM_HARD_CAP_USD) tugagan", hard_cap=True)
         if not spec.critical and spent >= usd_to_micros(self._budget):
             raise BudgetExceeded("LLM oylik byudjeti tugagan (nomuhim task)", hard_cap=False)
+
+    async def reserve(self, spec: TaskSpec, *, user_id: int, estimate_micros: int) -> int:
+        """Atomik `check` + rezerv (ADR-0004 M-7). Qaytgan qiymat `release` ga beriladi.
+
+        Provayder chaqiruvi oldidan chaqiriladi; chaqiruv tugagach (usage yozilgandan keyin,
+        `finally` da) `release`. Rezervlash lock ostida, shuning uchun poyga yo'q."""
+        async with self._reserve_lock:
+            await self.check(spec, user_id=user_id, estimate_micros=estimate_micros)
+            self._reserved += estimate_micros
+        return estimate_micros
+
+    def release(self, reserved_micros: int) -> None:
+        self._reserved = max(0, self._reserved - reserved_micros)
 
     async def evaluate(self, user_id: int) -> None:
         """Sarfdan keyin chaqiriladi (STT ham): chegara kesilsa bir marta xabar beradi."""

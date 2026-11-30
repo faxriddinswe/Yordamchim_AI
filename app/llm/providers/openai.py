@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import openai
 
-from app.llm.errors import LLMProviderError
+from app.llm.errors import LLMProviderError, is_maybe_billed
 from app.llm.types import CompletionRequest, CompletionResult, TokenUsage
 
 
@@ -51,7 +51,8 @@ class OpenAIProvider:
         except openai.OpenAIError as exc:
             status = getattr(exc, "status_code", None)
             raise LLMProviderError(
-                f"openai API xatosi: {type(exc).__name__} status={status}"
+                f"openai API xatosi: {type(exc).__name__} status={status}",
+                maybe_billed=is_maybe_billed(status),
             ) from None
         if not resp.choices:
             raise LLMProviderError("openai: bo'sh javob (choices yo'q)")

@@ -4,6 +4,10 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
+import aiohttp
+import anthropic
+import httpx2
+import openai
 import pytest
 from app.core.clock import FixedClock
 from app.core.config import Settings, load_settings
@@ -11,7 +15,7 @@ from app.core.errors import ConfigError
 from app.llm import build_llm
 from app.llm.cache import cache_key
 from app.llm.client import DisabledLLM
-from app.llm.errors import LLMDisabled
+from app.llm.errors import LLMDisabled, LLMProviderError
 from app.llm.pricing import FALLBACK_PRICE, PRICING, cost_micros
 from app.llm.providers.anthropic import AnthropicProvider
 from app.llm.providers.factory import create_provider
@@ -186,6 +190,74 @@ async def test_gemini_adapter_request_and_usage() -> None:
     assert cfg.response_mime_type == "application/json"
     assert cfg.response_json_schema == {"type": "object"}
     assert cfg.max_output_tokens == 123
+
+
+_HTTPX_REQ = httpx2.Request("POST", "https://example.invalid")
+
+
+def _raising(exc: Exception) -> Any:
+    async def fn(**_: Any) -> Any:
+        raise exc
+
+    return fn
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        httpx2.ConnectError("boom secret-prompt", request=_HTTPX_REQ),
+        httpx2.ReadTimeout("slow", request=_HTTPX_REQ),
+        aiohttp.ClientConnectionError("down"),
+        TimeoutError("t"),
+        ConnectionResetError("r"),
+    ],
+)
+async def test_gemini_wraps_network_errors(exc: Exception) -> None:
+    client: Any = SimpleNamespace(
+        aio=SimpleNamespace(models=SimpleNamespace(generate_content=_raising(exc)))
+    )
+    with pytest.raises(LLMProviderError) as ei:
+        await GeminiProvider(client=client).complete_json(REQ)
+    assert "secret-prompt" not in str(ei.value)
+
+
+async def test_gemini_wraps_api_error() -> None:
+    from google.genai import errors as genai_errors
+
+    exc = genai_errors.APIError(500, {"error": {"message": "x", "status": "INTERNAL"}})
+    client: Any = SimpleNamespace(
+        aio=SimpleNamespace(models=SimpleNamespace(generate_content=_raising(exc)))
+    )
+    with pytest.raises(LLMProviderError):
+        await GeminiProvider(client=client).complete_json(REQ)
+
+
+async def test_anthropic_wraps_connection_and_timeout() -> None:
+    for exc in (
+        anthropic.APIConnectionError(request=_HTTPX_REQ),
+        anthropic.APITimeoutError(request=_HTTPX_REQ),
+    ):
+        client: Any = SimpleNamespace(messages=SimpleNamespace(create=_raising(exc)))
+        with pytest.raises(LLMProviderError):
+            await AnthropicProvider(client=client).complete_json(REQ)
+
+
+async def test_openai_wraps_connection_and_timeout() -> None:
+    for exc in (
+        openai.APIConnectionError(request=_HTTPX_REQ),
+        openai.APITimeoutError(request=_HTTPX_REQ),
+    ):
+        client: Any = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=_raising(exc)))
+        )
+        with pytest.raises(LLMProviderError):
+            await OpenAIProvider(client=client).complete_json(REQ)
+
+
+def test_thinking_headroom_by_tier() -> None:
+    r = Router("anthropic")
+    assert r.model_for(TASKS[TaskName.INTENT_CLASSIFY]).max_output_tokens == 100 + 300
+    assert r.model_for(TASKS[TaskName.COVER_LETTER]).max_output_tokens == 600 + 600
 
 
 # --- config / composition ---

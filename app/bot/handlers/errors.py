@@ -9,6 +9,7 @@ from aiogram.types import ErrorEvent
 
 from app.bot.i18n import t
 from app.core.errors import AppError, DatabaseError, ExternalServiceError, ValidationFailed
+from app.core.logging import exception_frames
 
 log = logging.getLogger(__name__)
 
@@ -25,7 +26,7 @@ def error_text_key(exc: BaseException) -> str:
 
 async def on_error(event: ErrorEvent) -> bool:
     exc = event.exception
-    # Faqat tur va kod: xabar matni/foydalanuvchi kontenti/traceback argumentlari logga tushmaydi.
+    # Tur, kod va traceback freymlari (file:line:func). Xabar matni/foydalanuvchi kontenti yo'q.
     log.error(
         "handler_error",
         extra={
@@ -33,6 +34,7 @@ async def on_error(event: ErrorEvent) -> bool:
             "error_type": type(exc).__name__,
             "code": exc.code if isinstance(exc, AppError) else None,
             "update_id": event.update.update_id,
+            "exc_frames": exception_frames(exc),
         },
     )
     text = t(error_text_key(exc))

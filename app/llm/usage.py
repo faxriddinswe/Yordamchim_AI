@@ -12,7 +12,7 @@ from app.core.clock import Clock
 from app.core.db import session_scope
 from app.core.models import LlmUsage
 from app.core.tz import month_start_utc
-from app.llm.pricing import PRICING, ModelPrice, cost_micros
+from app.llm.pricing import PRICING, ModelPrice, cost_micros, estimate_cost_micros
 from app.llm.types import TokenUsage
 
 UsageStatus = Literal["ok", "invalid_json", "error", "budget_blocked"]
@@ -41,13 +41,17 @@ class UsageRecorder:
         status: UsageStatus,
         cache_hit: bool = False,
         latency_ms: int = 0,
+        cost_override_micros: int | None = None,
     ) -> int:
-        """Yozuv narxini (mikro-$) qaytaradi. Kesh hit va bloklangan chaqiruv narxi 0."""
-        cost = (
-            0
-            if cache_hit or status == "budget_blocked"
-            else cost_micros(model, usage, self._pricing)
-        )
+        """Yozuv narxini (mikro-$) qaytaradi. Kesh hit va bloklangan chaqiruv narxi 0.
+
+        `cost_override_micros`: token ma'lumoti yo'q xatoda konservativ taxminiy narx (L-2)."""
+        if cache_hit or status == "budget_blocked":
+            cost = 0
+        elif cost_override_micros is not None:
+            cost = cost_override_micros
+        else:
+            cost = cost_micros(model, usage, self._pricing)
         async with session_scope(self._sf) as s:
             s.add(
                 LlmUsage(
@@ -57,7 +61,7 @@ class UsageRecorder:
                     model=model,
                     task=task,
                     tier=tier,
-                    input_tokens=usage.input_tokens,
+                    input_tokens=usage.input_tokens + usage.cache_write_tokens,
                     output_tokens=usage.output_tokens,
                     cached_input_tokens=usage.cached_input_tokens,
                     cost_usd_micros=cost,
@@ -67,6 +71,14 @@ class UsageRecorder:
                 )
             )
         return cost
+
+    def estimate_micros(self, model: str, *, input_chars: int, max_output_tokens: int) -> int:
+        return estimate_cost_micros(
+            model,
+            input_chars=input_chars,
+            max_output_tokens=max_output_tokens,
+            pricing=self._pricing,
+        )
 
     async def month_spend_micros(self, user_id: int) -> int:
         """Joriy oy (Asia/Tashkent kalendar oyi) sarfi."""

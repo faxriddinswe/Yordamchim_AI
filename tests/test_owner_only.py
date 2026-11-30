@@ -7,7 +7,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from aiogram.types import Chat, Message, TelegramObject, Update, User
-from app.bot.middlewares.owner_only import OwnerOnlyMiddleware
+from app.bot.middlewares.owner_only import (
+    OwnerOnlyMiddleware,
+    derive_hash_key,
+    hash_user_id,
+)
 from app.core.context import UserContext
 
 OWNER = 42
@@ -43,7 +47,10 @@ async def run_mw(
     mw: OwnerOnlyMiddleware, update: Update, from_user: User | None
 ) -> tuple[Any, Recorder]:
     rec = Recorder()
-    data: dict[str, Any] = {"event_from_user": from_user}
+    data: dict[str, Any] = {
+        "event_from_user": from_user,
+        "event_chat": update.message.chat if update.message else None,
+    }
     return await mw(rec, update, data), rec
 
 
@@ -64,7 +71,8 @@ async def test_stranger_dropped_silently(caplog: pytest.LogCaptureFixture) -> No
     assert res is None
     assert rec.calls == []
     text = " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
-    assert "999" in text  # meta: from_user id
+    assert "user_hash" in text  # xom ID emas, hash
+    assert "999" not in text.replace("owner_guard", "")
     assert "hunter2" not in text
     assert "25000" not in text
     assert "ownerlike" not in text  # username ham log'ga tushmaydi
@@ -83,3 +91,57 @@ async def test_username_spoof_not_enough() -> None:
     upd = make_update(43)
     res, _ = await run_mw(mw, upd, upd.message.from_user if upd.message else None)
     assert res is None
+
+
+async def test_group_chat_update_from_owner_dropped(caplog: pytest.LogCaptureFixture) -> None:
+    mw = OwnerOnlyMiddleware(OWNER)
+    upd = make_update(OWNER)
+    rec = Recorder()
+    data: dict[str, Any] = {
+        "event_from_user": upd.message.from_user if upd.message else None,
+        "event_chat": Chat(id=-100, type="supergroup"),
+    }
+    with caplog.at_level(logging.INFO):
+        res = await mw(rec, upd, data)
+    assert res is None
+    assert rec.calls == []
+    text = " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
+    assert "hunter2" not in text
+    assert "-100" not in text
+
+
+async def test_missing_chat_fail_closed() -> None:
+    mw = OwnerOnlyMiddleware(OWNER)
+    upd = make_update(OWNER)
+    rec = Recorder()
+    res = await mw(rec, upd, {"event_from_user": upd.message.from_user if upd.message else None})
+    assert res is None
+    assert rec.calls == []
+
+
+async def test_stranger_id_logged_as_hash_only(caplog: pytest.LogCaptureFixture) -> None:
+    key = derive_hash_key("some-key")
+    mw = OwnerOnlyMiddleware(OWNER, hash_key=key)
+    upd = make_update(987654321)
+    with caplog.at_level(logging.INFO):
+        await run_mw(mw, upd, upd.message.from_user if upd.message else None)
+    rec = caplog.records[0]
+    assert rec.__dict__["user_hash"] == hash_user_id(987654321, key)
+    assert len(rec.__dict__["user_hash"]) == 12
+    assert "987654321" not in " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
+    assert hash_user_id(987654321, key) != hash_user_id(987654321, derive_hash_key("other"))
+
+
+async def test_drop_log_rate_limited(caplog: pytest.LogCaptureFixture) -> None:
+    now = [0.0]
+    mw = OwnerOnlyMiddleware(OWNER, clock=lambda: now[0])
+    with caplog.at_level(logging.INFO):
+        for _ in range(5):
+            upd = make_update(999)
+            await run_mw(mw, upd, upd.message.from_user if upd.message else None)
+        assert len(caplog.records) == 1
+        now[0] = 61.0
+        upd = make_update(999)
+        await run_mw(mw, upd, upd.message.from_user if upd.message else None)
+    assert len(caplog.records) == 2
+    assert caplog.records[1].__dict__["suppressed"] == 4

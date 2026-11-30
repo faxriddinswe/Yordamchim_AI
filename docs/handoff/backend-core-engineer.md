@@ -50,3 +50,24 @@ Yangi migratsiya: `uv run alembic revision --autogenerate -m "..."` (DATABASE_UR
 - SQLAlchemy 2.1.x yangi minor: kelajakda API farqlari bo'lsa 2.0.x ga tushirish mumkin.
 - `main.py` da scheduler, alerts, error middleware hali yo'q (keyingi qadamlar).
 - Haqiqiy token/owner ID kerak: Q7, Q8 (`OPEN_QUESTIONS.md`), ishga tushirishdan oldin serverdagi `.env` ga.
+
+
+## Phase 1 review tuzatishlari (M3-M5 va kichiklar)
+- **M3**: `ConfirmCb.pending_id` endi `str`; `cf:<action>:<id>:<owner_id>` 64 bayt ichida (testda eng yomon holat). `PendingActionRepository` (`app/core/repositories.py`): `create(user_id, kind, payload, ttl=15 daq)` -> 12 belgili base32 id (`new_pending_id`), `claim(user_id, id)` -> `ClaimedAction | None` (bitta atomik `UPDATE ... WHERE consumed_at IS NULL AND expires_at > now RETURNING`; ikkinchi claim, begona user, muddati o'tgani -> None), `purge_expired()` (muddati o'tgan + ishlatilganlarni o'chiradi, sonini qaytaradi; scheduler chaqiradi).
+- **M4**: `pytest-cov==7.1.0` dev guruhda (PyPI'da tekshirildi, coverage 7.18.0 uv.lock orqali), uv.lock yangilandi. CI: `pytest -q --cov=app/core --cov-report=term-missing --cov-fail-under=80` (action pinlari tegilmadi). O'lchangan `app/core` coverage: **96.71%** (past: db.py 88%, kam qismi pragma/UoW xato yo'llari). Jami 119 test.
+- **M5**: `JsonFormatter` istisno matni va traceback matnini YOZMAYDI; faqat `exc_type` va `exc_frames` (`dir/file.py:line:funksiya`, oxirgi 25 ta). `on_error` handler `exc_frames` ni `extra` orqali yozadi (istisno obyekti recordga qo'yilmaydi). Test: maxfiy qatorli ValueError logga tushmaydi.
+- **main.py**: health server, Bot, build_llm, set_my_commands, polling bitta try/finally ichida (xatoda `runner.cleanup()` va `bot.session.close()`); test bor. `build_dispatcher` haqiqiy yo'l testi (begona update `feed_update` orqali handlerga yetmaydi). Haqiqiy HTTP /health 200 va 503 testi (port 0).
+- **tz.local_to_utc**: DST fold -> birinchi (fold=0), gap -> oldinga siljitiladi (02:30 -> 03:30); hujjatlashtirildi va testlandi (America/New_York). Tashkentda DST yo'q.
+- **i18n**: `error.unsupported` ishlatiladi: matn bo'lmagan kontent (`~F.text`) uchun fallback handler (oxirgi router; ovoz va h.k. feature routerlari fallback'dan oldin ulanishi shart).
+- Eslatma: `app/llm/` ga tegilmadi.
+
+
+## Security review tuzatishlari (2026-11-30)
+- **M-1**: `app/core/logging.py`: token regex `(?<![A-Za-z0-9])(?:bot)?\d{5,}:...` (URL `/bot<token>/` ham); `AIza`+30 belgi ajratuvchisiz; `sk-`/`sk-ant-`/`sk-proj-`; `ghp_/github_pat_`; umumiy >=32 belgili harf+raqam aralash token. `register_secrets()`: runtime'da `SecretStr` qiymatlari (bot token, Fernet kalit, 3 ta API kalit) literal almashtiriladi (`main.py` `_runtime_secrets`). Testlar `tests/test_logging.py`.
+- **M-2**: `Settings`: `APP_ENV=prod` + `LOG_LEVEL=DEBUG` -> fail-fast xato. `setup_logging(level, prod=, secrets=)`: prod'da root >= INFO; `anthropic, openai, httpx, httpcore, aiohttp, google, google_genai` loggerlari HAR DOIM >= WARNING (dev'da ham: DEBUG prompt/URL oqishi). Testlar `test_config.py`, `test_logging.py`.
+- **M-5**: `OwnerOnlyMiddleware`: `event_chat.type == "private"` shart; chat yo'q yoki guruh/kanal -> jimgina drop (log'da faqat `reason`, mazmun/chat id yo'q). Fail-closed: chat'siz update (masalan inline_query, eski callback) ham tashlanadi. Eslatma bot-ux: `start_polling(allowed_updates=[...])` va BotFather `/setjoingroups` -> Disable hali ularning ishi (main.py'dagi polling chaqiruviga tegmadim).
+- **L-1**: begona ID log'da `user_hash` (HMAC-SHA256, 12 hex; kalit `sha256("user-id-hash:v1:"+APP_ENCRYPTION_KEY)`, `derive_hash_key`). Drop log'i rate-limit: daqiqada 1 yozuv, `suppressed` hisoblagichi bilan. Kalit berilmasa (testlar) tasodifiy per-process.
+- **L-7**: allaqachon bajarilgan: `new_pending_id()` `secrets.token_bytes(8)` dan 12 belgili base32 (`app/core/repositories.py`), TTL 15 daq, `claim` atomik bir martalik. Ketma-ket int emas (`ConfirmCb.pending_id: str`). O'zgarish kerak emas.
+- Boshqa Low'lar (L-2..L-6 llm, L-8/L-9 devops) mening hududimda emas.
+- # VERIFY: umumiy uzun-token regex'i yolg'on musbat berishi mumkin (>=32 belgili harf+raqam so'z, masalan sha256 hex log'ga tushsa maskalanadi) - ataylab.
+- Natija: ruff check/format, mypy strict toza; 129 test yashil; `app/core` coverage 96.8% (chegara 80%).
