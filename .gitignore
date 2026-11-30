@@ -39,3 +39,6 @@ backups/
 age-key*.txt
 key.txt
 keys.txt
+
+# Google OAuth client JSON
+secrets/

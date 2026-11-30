@@ -1,7 +1,8 @@
 # SECURITY
 
-> Holat: **Faza 2** (2026-11-30). Muallif: solution-architect. Manba: `docs/handoff/security-reviewer.md` (Faza 1, Faza 1 qayta, Faza 2 sharhlari), boshqa `docs/handoff/*.md`, `docs/RUNBOOK.md`, `docs/ARCHITECTURE.md`.
-> Har bandda **holat** ko'rsatilgan: `amalda` (kodda bor va security-reviewer tasdiqlagan), `talab` (qaror qabul qilingan, kod hali to'liq emas), `reja` (keyingi fazalar).
+> Holat: **Faza 2, tuzatishlardan keyin** (2026-11-30). Muallif: solution-architect. Manba: `docs/handoff/security-reviewer.md` (Faza 1, Faza 1 qayta, Faza 2 sharhlari), `docs/handoff/backend-core-engineer.md` va `devops-engineer.md` (Faza 2 tuzatishlari), `docs/RUNBOOK.md`, `docs/ARCHITECTURE.md`.
+> Har bandda **holat** ko'rsatilgan: `amalda` (kodda bor; grep bilan tekshirilgan, fayl ko'rsatilgan), `talab` (qaror qabul qilingan, kod hali to'liq emas), `reja` (keyingi fazalar).
+> Eslatma: P2-M1, P2-M2, P2-L1..L5 tuzatishlari egasi agentlar handoff'iga va kod grep'iga asoslanib `amalda` deb belgilandi; security-reviewer ularni hali qayta sharhlamagan (11-bo'lim).
 > Gmail, moliya, STT, jobs, monitoring, GitHub modullari hali yozilmagan; ularga oid bandlar `reja`.
 
 ## 1. Himoyalanadigan aktivlar
@@ -25,9 +26,9 @@
 | **T**ampering | Inline tugma callback'ini qalbakilashtirish/qayta ishlatish | `callback_data` = 60-bit tasodifiy `pending_actions.id` (payload serverda), TTL, atomik bir martalik `claim` (`UPDATE ... WHERE id AND user_id AND consumed_at IS NULL AND expires_at > now RETURNING`), `OwnerBoundFilter` ikkinchi qatlam | amalda |
 | T | Prompt injection | 5-bo'lim | amalda (reminder_parse) |
 | T | Supply chain | `uv.lock` pin, `pip-audit` + `uv audit` CI, gitleaks CI (pinlangan binar, SHA256), action'lar SHA bilan, base image digest bilan, age binari `ADD --checksum=sha256`, Dependabot (`uv`, `docker`, `github-actions`) | amalda |
-| **R**epudiation | Kim/nima o'chirdi bilinmaydi | `audit_log` (`action="wipe"`, faqat modul nomlari). Qoldiq: xato/qisman yo'l yozilmaydi (P2-L2) | qisman |
+| **R**epudiation | Kim/nima o'chirdi bilinmaydi | `audit_log`: har modul uchun alohida qator `action="wipe"`, `entity=<modul>`, `entity_id="ok"\|"failed"` (mazmunsiz; `WipeRegistry.configure_audit`). Qoldiq: backup sharti rad etgan urinish (`wipe.backup_failed`) audit'ga yozilmaydi | amalda (qoldiq Low) |
 | **I**nformation disclosure | Loglarda sir/kontent | 8-bo'lim | amalda |
-| I | DB yoki backup o'g'irlanishi | Backup `age` bilan shifrlangan, maxfiy kalit serverda yo'q; `/wipe`. Qoldiq: FTS5 indeksida o'chirilgan qayd tokenlari (P2-M1) | qisman |
+| I | DB yoki backup o'g'irlanishi | Backup `age` bilan shifrlangan, maxfiy kalit serverda yo'q; `/wipe`; `PRAGMA secure_delete=ON` majburiy, FTS5 `optimize` + `wal_checkpoint(TRUNCATE)` (7.4). Qoldiq: jonli DB disk ustida ochiq; wipe qilingan ma'lumot backuplarda 8 haftagacha (7.3) | amalda |
 | I | Uchinchi tomonlarga ortiqcha ma'lumot | 3-bo'lim jadvali; markaziy `mask_value` LLM'dan oldin | amalda |
 | I | Telegram cloud chat E2E emas | `parse_mode` yo'q; karta/parol ko'rsatilmaydi; egasi xabardor | amalda |
 | **D**oS | Begona spam, LLM xarajatini portlatish | Owner-only (begona xabar LLM'ga yetmaydi; drop log daqiqada 1 ta jamlangan); 10-bo'lim byudjet qo'riqchisi | amalda |
@@ -44,7 +45,7 @@
 | LLM provayder (Anthropic / OpenAI / Gemini paid) | **Faqat `reminder_parse` task'i**, va faqat qoidaviy parser ishonchi **< 0.8** bo'lsa (va erkin matn `looks_like_reminder` filtridan o'tsa): maskalangan eslatma matni (<=1000 belgi) + `now_local`, `weekday`, `tz`. Tasodifiy delimiter ichida | **Qaydlar (notes) LLM'ga umuman ketmaydi** (grep bilan tasdiqlangan). Telegram ID / user_id, karta raqamlari (Luhn -> `**** 1234`), OTP kodlari (maskalanadi) | Bitta chaqiruv, asbobsiz, `extra=forbid` sxema. OpenAI `store=False`. Retention/training siyosati # VERIFY (12-bo'lim). Gemini **free tier** taqiqlangan |
 | Open-Meteo | Faqat `latitude`/`longitude` **2 o'nlik xona** (default Toshkent markazi 41.31 / 69.28), `timezone=Asia/Tashkent`, `daily` maydonlar ro'yxati, `forecast_days=3`, umumiy `User-Agent: yordamchim-bot/1.0`; server IP manzili (tarmoq darajasida) | Boshqa hech narsa (kalitsiz API) | Koordinata o'rnatuvchi buyruq yo'q (faqat default). Kelajakda qo'shilsa: koordinata 1-2 xonaga yaxlitlanishi SHART. Bepul API shartlari (nomtijoriy, CC BY 4.0) # VERIFY |
 | GitHub (faqat build vaqtida) | age reliz arxivini yuklab olish (SHA256 tekshiriladi) | Runtime'da hech narsa | — |
-| Hosting provayder (VPS) | Butun DB disk ustida (ochiq), shifrlangan backup'lar `/backups` da | — | Disk darajasida provayderga ishonch. Production deploy hali qilinmagan |
+| Hosting provayder (VPS) | Butun DB disk ustida (ochiq), shifrlangan backup'lar `/backups` da, mazmunsiz `backup_status.json` (`backup-status` volume) | — | Disk darajasida provayderga ishonch. Production deploy hali qilinmagan |
 
 ### 3.2 Backup va tashqi saqlash
 | Manzil | Nima ketadi | Holat |
@@ -52,7 +53,9 @@
 | Lokal `/backups` (server diski) | Faqat `age` bilan shifrlangan `app-<UTC>.db.age` (14 kunlik + 8 haftalik) | amalda |
 | Tashqi (off-host) saqlash | Faqat shifrlangan `*.db.age`. Variantlar (RUNBOOK 7.3): (a) uy kompyuteri/NAS'dan **pull** rsync (tavsiya: VPS'da tashqi kalit yo'q), (b) rclone -> bulut (B2/S3/Drive; faqat yozish ruxsatli kalit VPS'da), (c) haftalik Telegram document (app kodi kerak, qilinmagan) | **Egasining tanlovi kutilmoqda.** Tanlanmaguncha tashqi nusxa YO'Q: server diski yo'qolsa backup'lar ham yo'qoladi |
 
-Ochiq (shifrlanmagan) snapshot faqat backup konteynerining tmpfs'ida (0600, `mktemp -d` 0700) yashaydi va `trap` bilan o'chiriladi; `memswap_limit=mem_limit` (swap'ga tushmaydi). Backup konteyneriga `.env` berilmaydi (faqat `BACKUP_*`).
+Ochiq (shifrlanmagan) snapshot faqat backup konteynerining tmpfs'ida (0600, `mktemp -d` 0700) yashaydi va `trap` bilan o'chiriladi; `memswap_limit=mem_limit` (swap'ga tushmaydi). tmpfs sig'imi oldindan tekshiriladi (DB+WAL vs `df`; sig'masa aniq xato). Backup konteyneriga `.env` berilmaydi (faqat `BACKUP_*`); `network_mode: none` (`docker-compose.yml`, amalda). Bot konteyneri `/backups` ni ko'rmaydi; faqat `backup-status` volume'ni `:ro` ulaydi.
+
+Backup monitoringi (amalda, `app/core/backup_status.py`, `app/wiring.py`): kunlik maintenance `backup_status` vazifasi oxirgi muvaffaqiyatli backup > 26 soat yoki holat fayli yo'q/buzuq bo'lsa owner'ga `backup.stale` alerti (mazmunsiz). Cheklov: alert kunlik, shuning uchun backup yiqilgandan 24-48 soatgacha kechikishi mumkin.
 
 ### 3.3 Keyingi fazalar (reja)
 | Uchinchi tomon | Nima ketadi | Nima KETMAYDI |
@@ -67,7 +70,7 @@ Ochiq (shifrlanmagan) snapshot faqat backup konteynerining tmpfs'ida (0600, `mkt
 ## 4. Sirlar boshqaruvi
 - Faqat env (`.env` serverda `chmod 600`, repoda faqat `.env.example`). `pydantic-settings` `SecretStr`; validatsiya xabarlarida qiymat yo'q; yetishmasa exit 1. (amalda)
 - gitleaks CI (to'liq tarix, `--redact`, `.gitleaks.toml` aniq allowlist). Pre-commit hook reja.
-- `.gitignore`: `.env`, `*.age`, `age-key*.txt`, `key.txt`, `backups/`. `.dockerignore` ga age naqshlari qo'shilishi tavsiya (P2-I5).
+- `.gitignore`: `.env`, `*.age`, `age-key*.txt`, `key.txt`, `backups/`. `.dockerignore` da ham `*.age`, `age-key*`, `age-backup-key*` (P2-I5, amalda).
 - Rotatsiya: bot token (BotFather `/revoke`), LLM kalitlar, age kaliti (RUNBOOK 7.1: eski maxfiy kalitni ham saqlash, eski backup'lar uchun kerak).
 - OAuth refresh token DBda `Fernet(APP_ENCRYPTION_KEY)`; MultiFernet bilan rotatsiya (reja, Gmail fazasi; `cryptography` aniq pin, I-4).
 
@@ -101,25 +104,29 @@ Rasmiy hujjat: https://developers.google.com/identity/protocols/oauth2 (2026-11-
 1. `/wipe <modul|all>` -> ogohlantirish + [Tasdiqlash] tugmasi (60-bit pending id, owner-bound).
 2. Tugma -> yangi bir martalik kod (60-bit, TTL 5 daqiqa, alohida `kind`). Owner `WIPE <kod>` yozadi (fullmatch). Noto'g'ri/eskirgan/ikkinchi marta -> hech narsa o'chmaydi. Parallel ikki `WIPE kod` -> faqat bittasi claim qiladi.
 3. **Backup sharti** (7.2) -> bajarilmasa `wipe.backup_failed`, hech narsa o'chirilmaydi.
-4. `WipeRegistry.wipe(only=...)`: modullar `llm_cache, notes, pending_actions, reminders, reports, scheduled_jobs`. Bitta modul xatosi boshqasini to'xtatmaydi. Tizim joblari (`maintenance.*`) o'chirilmaydi; `reports` default sozlamaga qaytadi.
-5. `audit_log("wipe", entity=<modullar>)` (faqat nomlar).
+4. `WipeRegistry.wipe(only=...)`: modullar `llm_cache, notes, pending_actions, reminders, reports, scheduled_jobs`. Bitta modul xatosi boshqasini to'xtatmaydi. Tizim joblari (`maintenance.*`) o'chirilmaydi; `reports` default sozlamaga qaytadi. `/wipe reminders` shu user'ning `pending_actions` (`kind LIKE 'reminder.%'`) va `llm_cache` (`task='reminder_parse'`, butun vazifa keshi) yozuvlarini ham o'chiradi (`app/modules/reminders/wipe.py`, P2-L1). Wipe oxirida `wal_checkpoint(TRUNCATE)`.
+5. `audit_log`: har modul uchun `action="wipe"`, `entity=<modul>`, `entity_id="ok"|"failed"` (faqat nomlar; P2-L2).
 6. Ataylab saqlanadi: `llm_usage` (byudjet manbai, mazmun yo'q; aks holda wipe byudjetni chetlab o'tishga xizmat qiladi), `audit_log`.
 
-### 7.2 Oxirgi backup yangiligi talabi (fail-closed) — **talab, kod ulanmagan (P2-M2 ochiq)**
-- Hozir `WipeFlow(backup=None)`: hook jimgina o'tkazib yuboriladi. Bu SECURITY talabiga zid; prod'da `/wipe` ishlatilishidan OLDIN yopilishi shart.
-- Talab (minimal, security-reviewer varianti (c)): wipe oldidan hook `/backups/daily` (bot konteyneriga **read-only** mount) ichidagi eng yangi `*.db.age` fayl yoshini tekshiradi. Fayl yo'q, o'qib bo'lmaydi yoki yoshi **> 26 soat** -> **rad etadi** (`wipe.backup_failed`, hech narsa o'chirilmaydi). Har qanday kutilmagan xato ham rad (fail-closed). `wipe.warn` matnida "oxirgi backup: <mahalliy vaqt>" ko'rsatiladi.
-- Cheklov: oxirgi backup'dan keyingi (<= 26 soat) ma'lumot wipe bilan tiklab bo'lmas holda yo'qoladi; egasi buni ogohlantirishda ko'radi. Kuchliroq variantlar (a) trigger-fayl orqali wipe oldidan yangi backup, (b) bot ichida age bilan backup (hujum yuzasi oshadi) — egasi tanlasa ADR bilan.
-- Bot konteyneriga age kaliti yoki `/backups` ga yozish huquqi berilmaydi.
-- Egalar: devops (read-only mount) + bot-ux (hook, matn).
+### 7.2 Oxirgi backup yangiligi tekshiruvi (fail-closed) — **amalda (P2-M2 yopilgan)**
+- Variant (c) amalga oshirilgan, lekin `/backups` mount'i o'rniga alohida holat fayli bilan (hujum yuzasi kichikroq):
+  - `docker/backup/backup.sh` muvaffaqiyatli shifrlashdan keyin `$BACKUP_STATUS_DIR/backup_status.json` ni atomik yozadi: `{"v":1,"at":<ISO-UTC>,"sha256_of_age_file":<hex>}` (mazmunsiz). Holat papkasi yozilmasa backup xato bilan tugaydi.
+  - `docker-compose.yml`: named volume `backup-status` — backup konteyneri rw, bot `/backup-status:ro`. Bot `/backups` ni ko'rmaydi, age kaliti va yozish huquqi yo'q.
+  - `app/core/backup_status.py`: `BackupStatus(path, max_age).check(clock)` -> `FRESH | STALE | MISSING` (fayl yo'q, buzuq JSON, tz'siz yoki kelajakdagi vaqt = MISSING); `wipe_hook(clock)` yangi bo'lmasa `BackupNotFresh` ko'taradi.
+  - `app/main.py`: `WipeFlow(..., backup=backup_status.wipe_hook(clock))`; `app/bot/services/wipe_flow.py`: hookdagi HAR QANDAY istisno -> `wipe.backup_failed`, hech narsa o'chirilmaydi (fail-closed). Tekshiruv `WIPE <kod>` tasdiqlangandan keyin, registry chaqirilishidan oldin bajariladi.
+- Sozlamalar (`app/core/config.py`, `.env.example`): `BACKUP_REQUIRED_FOR_WIPE` (default `true`; `false` bo'lsa hook ham, `backup.stale` alerti ham o'chadi — **faqat dev**), `BACKUP_MAX_AGE_HOURS` (default 26, 1..168), `BACKUP_STATUS_PATH` (default `/backup-status/backup_status.json`).
+- Testlar: `tests/test_backup_status.py`, `scripts/test_backup_restore.sh` (holat fayli sha/vaqt, papka yo'q).
+- Cheklov: oxirgi backup'dan keyingi (<= 26 soat) ma'lumot wipe bilan tiklab bo'lmas holda yo'qoladi; `wipe.warn` buni aytadi. Kuchliroq variantlar (a) trigger-fayl orqali wipe oldidan yangi backup, (b) bot ichida age bilan backup — egasi tanlasa ADR bilan.
+- Ochiq kichik bandlar: `wipe.warn` matnida "oxirgi backup: <vaqt>" ko'rsatilmaydi va "24 soatgacha" deyiladi (chegara 26 soat) — bot-ux, Info. Prod'da `BACKUP_REQUIRED_FOR_WIPE=false` qo'yilishini kod taqiqlamaydi (RUNBOOK/deploy tekshiruvi). `backup-status` volume egaligi real `docker compose up` da sinalmagan (# VERIFY, devops).
 
 ### 7.3 Backuplarda wipe qilingan ma'lumot qoladi (8 haftagacha)
 - Retention 14 kunlik + 8 haftalik (`docker/backup/backup.sh`). `/wipe` faqat jonli DB'ni tozalaydi; o'chirilgan ma'lumot shifrlangan backup'larda (va tanlansa tashqi nusxalarda) **8 haftagacha** yashaydi. Bu ataylab (tiklash imkoni).
-- Talab (P2-L6, bot-ux): `wipe.warn`/`wipe.done` matnida "zaxira nusxalarda 8 haftagacha qoladi" jumlasi. Darhol butunlay yo'q qilish kerak bo'lsa: egasi qo'lda `backups/` (va tashqi nusxa) fayllarini o'chiradi — qaytarib bo'lmas amal, faqat egasi.
+- P2-L6 (amalda, `app/bot/i18n.py` `wipe.warn`): "wipe qilingan ma'lumot shifrlangan backuplarda 8 haftagacha qoladi" jumlasi qo'shilgan. Darhol butunlay yo'q qilish kerak bo'lsa: egasi qo'lda `backups/` (va tashqi nusxa) fayllarini o'chiradi — qaytarib bo'lmas amal, faqat egasi.
 
-### 7.4 Jonli DB'dagi qoldiqlar (ochiq)
-- **P2-M1 (Medium, ochiq):** FTS5 external-content indeksida o'chirilgan qayd tokenlari (deyarli butun matn) segment birlashtirilguncha DB faylida va keyingi backup'larda qoladi. Talab: `notes` wipe va `/delnote` dan keyin `INSERT INTO notes_fts(notes_fts) VALUES('optimize')`; `PRAGMA secure_delete=ON` ni `sqlite_pragmas` da majburlash (Debian default'iga tayanmaslik); wipe oxirida `PRAGMA wal_checkpoint(TRUNCATE)`; baytlar darajasida test. Egasi: backend-core.
-- **P2-L1 (Low):** `/wipe reminders` alohida ishlatilganda eslatma matni `llm_cache.response` (30 kun TTL) va `pending_actions.payload` da qoladi. `/wipe all` ularni ham tozalaydi. Talab: reminders wipe `llm_cache` dan `task='reminder_parse'` va `pending_actions` dan `kind LIKE 'reminder.%'` ni ham o'chirsin.
-- **P2-L5 (Low):** restore'dan keyin ochiq `restored.db` va `app.db.before-restore` nusxalari; RUNBOOK 7.4/7.5 yo'llarini birlashtirish, `umask 077`, `shred -u`.
+### 7.4 Jonli DB'dagi qoldiqlar (amalda, yopilgan)
+- **P2-M1 (yopilgan):** `app/core/db.py` ulanishda `PRAGMA secure_delete=ON` ni majburlaydi (Debian default'iga tayanmaydi). `NotesRepository.fts_optimize()` (`INSERT INTO notes_fts(notes_fts) VALUES('optimize')`, faqat SQLite va `notes_fts` mavjud bo'lsa) `NotesService.delete` (`/delnote`) va `delete_all` (`/wipe notes`) tranzaksiyasida chaqiriladi, so'ng `wal_checkpoint_truncate()`; `WipeRegistry.wipe()` oxirida ham checkpoint (Postgres'da no-op, xatoda wipe buzilmaydi). Test (`tests/test_notes.py`): 20 noyob token o'chirilgach DB, `-wal`, `-shm` baytlarida 0 ta qoladi. Qoldiq: o'chirishdan OLDIN olingan backuplar (7.3).
+- **P2-L1 (yopilgan):** 7.1 4-band; test `test_reminders_wipe_clears_pending_and_parse_cache`. Qaydlar LLM'ga va `pending_actions` ga tushmaydi, `/wipe notes` uchun qo'shimcha tozalash kerak emas.
+- **P2-L5 (yopilgan, RUNBOOK):** RUNBOOK 7.4/7.5 yagona `umask 077` papka, `shred -u restored.db`, `app.db.before-restore` ni 7 kun ichida o'chirish, restore'ni iloji bo'lsa owner kompyuterida qilish. Cheklov: `shred` SSD/COW fayl tizimlarida kafolat bermaydi.
 
 ## 8. Log redaction va `exc_frames` siyosati (amalda, `app/core/logging.py`)
 - JSON log. `RedactionFilter`: bot token (URL ichida `bot<TOKEN>` ham), `AIza...`, `sk-ant-`, `sk-proj-`, Bearer, `?key=`, karta, telefon, summa naqshlari maskalanadi; bundan tashqari settings'dagi barcha `SecretStr` qiymatlar **literal** almashtiriladi (`register_secrets`).
@@ -143,18 +150,28 @@ Rasmiy hujjat: https://developers.google.com/identity/protocols/oauth2 (2026-11-
 ## 11. Qolgan ochiq xavflar
 | ID | Daraja | Xavf | Shart / egasi |
 |---|---|---|---|
-| P2-M2 | Medium | `/wipe` oldidan backup yangiligi tekshirilmaydi (7.2) | Prod'da `/wipe` dan OLDIN. devops + bot-ux |
-| P2-M1 | Medium | FTS5 qoldiq tokenlari (7.4) | Keyingi relizdan OLDIN. backend-core |
 | M-4 qoldig'i | Medium (Gmail'da High'ga ko'tariladi) | `mask_text` OTP naqshlari ba'zi shakllarni o'tkazib yuboradi (bo'shliqli/tireli kodlar, "one-time password", kod so'zdan oldin, yangi qator bilan ajratilgan); kirish sxemalarida `sensitive` maydoni yo'q (N-5) | **Email kontenti LLM'ga yuborilishidan OLDIN**: Gmail adapterida bank/OTP xat filtri (yuboruvchi + kalit so'z, fail-closed), `EmailItemIn` da majburiy `sensitive`. llm-engineer + integrations-engineer-gmail |
 | I-2 | Info | Email summary'dan URL olib tashlanmaydi | Gmail fazasi |
-| P2-L1, P2-L5 | Low | 7.4 | scheduler-reminders + backend-core; devops |
-| P2-L2 | Low | `audit_log` wipe xatolarini yozmaydi | bot-ux |
-| P2-L3 | Low | Backup muvaffaqiyatsizligida owner'ga alert yo'q (faqat healthcheck) | devops: kunlik "eng yangi backup > 26 soat" -> `alerts.notify_owner("backup.stale")`; 7.2 hook bilan bir xil tekshiruv |
-| P2-L4 | Low | Backup konteyneri default tarmoqda | devops: `network_mode: none` |
-| P2-L6 | Low | Wipe matni backup retention haqida aytmaydi (7.3) | bot-ux |
+| P2-L2 qoldig'i | Low | `wipe.backup_failed` (rad etilgan urinish) `audit_log` ga yozilmaydi (`wipe_flow.py` darajasida) | bot-ux: `audit.add(user, "wipe.backup_failed", entity=...)` |
+| P2-L3 qoldig'i | Low | `backup.stale` alerti kunlik: 24-48 soat kechikish | Qabul qilingan; kerak bo'lsa tekshiruv tezligini oshirish (devops) |
+| — | Info | `wipe.warn` "24 soatgacha" deydi, chegara 26 soat; "oxirgi backup: <vaqt>" ko'rsatilmaydi (7.2) | bot-ux |
+| — | Info | Prod'da `BACKUP_REQUIRED_FOR_WIPE=false` kod bilan taqiqlanmagan | backend-core (prod'da validator) yoki RUNBOOK tekshiruv ro'yxati |
 | — | Operatsion | Tashqi backup nusxasi yo'q (3.2) | Egasining tanlovi |
-| — | Operatsion | Production deploy, VPS hardening, prod kaliti bilan restore mashqi hali qilinmagan | devops + egasi |
-| I-3, I-4, P2-I1, P2-I4, P2-I5 | Info | security-reviewer handoff'ida | — |
+| — | Operatsion | Production deploy, VPS hardening, prod kaliti bilan restore mashqi, `backup-status` volume real Docker sinovi hali qilinmagan | devops + egasi |
+| I-3, I-4, P2-I1 | Info | security-reviewer handoff'ida | — |
+
+**Yopilgan (Faza 2 tuzatishlari, handoff + grep bo'yicha; security-reviewer qayta sharhi kutilmoqda):**
+| ID | Qayerda |
+|---|---|
+| P2-M1 FTS5 qoldiqlari | `app/core/db.py` (`secure_delete=ON`, `wal_checkpoint_truncate`), `app/modules/notes/repository.py` (`fts_optimize`), `app/modules/notes/service.py`, `app/core/wipe.py` (7.4) |
+| P2-M2 wipe oldidan backup | `app/core/backup_status.py`, `app/main.py` (`wipe_hook`), `docker/backup/backup.sh`, `docker-compose.yml` (`backup-status` volume `:ro`) (7.2) |
+| P2-L1 modul wipe nusxalari | `app/modules/reminders/wipe.py` |
+| P2-L2 audit | `app/core/wipe.py` (`configure_audit`), `app/wiring.py` (qoldiq yuqorida) |
+| P2-L3 backup alerti | `app/wiring.py` maintenance `backup_status`, `BackupStatus.alert_if_unhealthy` |
+| P2-L4 backup tarmog'i | `docker-compose.yml` `network_mode: none` |
+| P2-L5 restore qoldiqlari | `docs/RUNBOOK.md` 7.4/7.5 |
+| P2-L6 retention ogohlantirishi | `app/bot/i18n.py` `wipe.warn` |
+| P2-I4, P2-I5 | CI age SHA256 pin; `.dockerignore` age naqshlari |
 
 ## 12. Boshqa qoidalar
 - Karta raqami/CVV saqlanmaydi; LLM'ga faqat maskalangan holda.
@@ -167,7 +184,7 @@ Rasmiy hujjat: https://developers.google.com/identity/protocols/oauth2 (2026-11-
 - LLM/STT provayderlarining API data retention / training siyosati (Anthropic, OpenAI, Google paid).
 - GitHub fine-grained token maksimal muddati.
 - Telegram `callback_data` 64 bayt cheklovi.
-- `PRAGMA secure_delete` default'i `python:3.12-slim` sqlite kompilyatsiyasiga bog'liq (bugun 1); digest yangilanganda o'zgarishi mumkin.
-- FTS5 `automerge` qoldiq tokenlar yashash muddati (o'lchanmagan).
+- `PRAGMA secure_delete=ON` faqat ilova engine'ining ulanish pragmalarida (`app/core/db.py`); `alembic` CLI ulanishida qo'llanmaydi (migratsiyalar foydalanuvchi ma'lumotini o'chirmaydi, xavf past). Image yangilanganda bayt-darajali test (`tests/test_notes.py`) yashil qolishini kuzatish.
+- `backup-status` volume egaligi (uid 10001) va `network_mode: none` real `docker compose up` da (devops VERIFY 1).
 - Open-Meteo bepul API shartlari (nomtijoriy, CC BY 4.0).
 - Anthropic 1h prompt-cache yozish koeffitsienti; `is_maybe_billed` 4xx farazi.

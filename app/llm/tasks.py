@@ -64,6 +64,7 @@ _SPECS = (
         per_item=True,
         input_items_field="items",
         max_batch=s.MAX_EMAIL_BATCH,
+        prompt_version="v2",
     ),
     TaskSpec(
         TaskName.VACANCY_SCORE,

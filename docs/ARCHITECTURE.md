@@ -1,6 +1,6 @@
 # ARCHITECTURE (yagona haqiqat manbai)
 
-> Holat: Faza 0 (dizayn). Muallif: solution-architect. Sana: 2026-11-30.
+> Holat: **Faza 2** (Faza 1-2 kodi bilan moslandi: core, bot, llm, scheduler, reminders, notes, reports, /wipe, backup). Faza 3+ bo'limlari (moliya, Gmail, jobs, monitoring, STT) **reja**. Muallif: solution-architect. Sana: 2026-11-30.
 > Bog'liq hujjatlar: `docs/DB_SCHEMA.md`, `docs/ADR/`, `docs/SECURITY.md`, `docs/COSTS.md`, `docs/OPEN_QUESTIONS.md`, `docs/research/hh.md`.
 > Bu hujjatga zid kod yozilsa, avval shu hujjat (yoki yangi ADR) yangilanadi.
 
@@ -57,7 +57,51 @@ Qoidalar (majburiy):
 5. Vaqt: `app/core/clock.py` dagi `Clock` protokoli (`now_utc()`); `datetime.now()` to'g'ridan-to'g'ri chaqirish taqiqlangan (testda vaqtni boshqarish uchun).
 6. Har tashqi HTTP: `app/core/http.py` dagi umumiy `httpx.AsyncClient` (timeout: connect 5s, read 20s; retry: 3 marta exponential backoff + jitter, faqat idempotent so'rov va 429/5xx/timeout).
 
-## 4. Repo tuzilishi (BRIEF bo'yicha, aniqlashtirilgan)
+## 4. Repo tuzilishi
+
+### 4.1 Faza 1-2 haqiqiy tuzilma (amalda, 2026-11-30 kod bo'yicha)
+
+```
+app/
+  main.py        # entrypoint: settings (fail-fast) -> logging (redaction, secrets) -> DB head tekshiruvi
+                 # (migratsiyani o'zi qilmaydi; docker/entrypoint.sh `alembic upgrade head`) -> owner seed
+                 # -> /health (127.0.0.1) -> Bot, build_llm -> BackupStatus -> wiring.start_scheduler
+                 # -> wiring.build_wipe_registry -> build_dispatcher(services=...) -> long polling
+  wiring.py      # KOMPOZITSIYA ILDIZI (modullar uchun): start_scheduler() -> SchedulerRuntime
+                 # (Scheduler, Alerter, HeartbeatStore, ReminderService, ReportSettings, ReportBuilder,
+                 # Maintenance, fetcher); build_wipe_registry() -> WipeRegistry (yagona yig'ish joyi)
+  models.py      # barcha ORM modellar agregatori (Alembic + testlar)
+  core/          # config, db (WAL, secure_delete=ON, wal_checkpoint_truncate, UoW), clock, tz, context,
+                 # errors, health, migrate, logging, models, repositories (users, settings, audit,
+                 # pending_actions), alerts, wipe (WipeRegistry + audit), backup_status
+  bot/           # router, commands, i18n, parsing, states, notifications, cost_reporter,
+                 # scheduler_notifier, middlewares/owner_only, keyboards/{confirm,reminders},
+                 # handlers/{basic,cost,confirm,notes,reminders,reports,wipe,errors,fallback},
+                 # services/{pending,confirmations,reminder_flow,wipe_flow,reply}
+  llm/           # client (Protocol), service, router, tasks, budget, limits, cache, usage, pricing,
+                 # cost, sanitize (mask_value), schemas/, providers/{anthropic,openai,gemini,fake,factory}
+  scheduler/     # loop (due-checker + poller'lar), registry, repository, schedule (cron/next_run),
+                 # models, maintenance (kunlik retention), heartbeat, notifier, users, wipe
+  modules/
+    reminders/   # api, service, repository, models, schemas, parser, rules, recurrence, planning,
+                 # lifecycle, fires, jobs, notifier, texts, errors, wipe
+    notes/       # models, repository (FTS5 + optimize), service, text (normalizatsiya), wipe service ichida
+    reports/     # api, jobs, providers (ReportBuilder), sections, settings, weather (Open-Meteo), http,
+                 # texts, wipe
+migrations/versions/  # 0001 core, 0002 scheduler+reminders, 0003 notes (+FTS5, faqat SQLite)
+docker/              # Dockerfile, entrypoint.sh, backup/{Dockerfile,backup.sh,loop.sh,snapshot.py,restore.sh}
+scripts/test_backup_restore.sh
+```
+
+Kompozitsiya qoidalari (amalda):
+- Servislar faqat `app/main.py` + `app/wiring.py` da yaratiladi va bog'lanadi; handlerlar ularni aiogram `services` (dispatcher data) orqali oladi. Modul ichida global singleton yo'q.
+- Yangi modul: scheduler job/poller va maintenance vazifasini `start_scheduler` ichida, wipe funksiyasini `build_wipe_registry` ichida (bitta qator) ulaydi. `main.py` faqat yangi bot servisini `services={...}` ga qo'shadi.
+- `main.py` hozir ham bot darajasidagi obyektlarni (LLM, `NotesService`, `PendingStore`, `WipeFlow`, dispatcher) o'zi yig'adi; modul/scheduler/wipe yig'ilishi `wiring.py` da.
+- Modullararo bog'liqlik (haqiqiy): `reports.sections -> reminders.api` (ruxsat etilgan), `reports.settings/jobs -> scheduler.*`. Istisno: `reports/texts.py` `reminders.texts` (oy/hafta kuni nomlari) ni to'g'ridan-to'g'ri import qiladi; qoida 2 ga ko'ra `reminders.api` orqali yoki `core` ga ko'chirilishi kerak (kichik qarz).
+- `notes` da `api.py` yo'q (boshqa modul chaqirmaydi); kerak bo'lganda qo'shiladi.
+- `app/core/security.py` (Fernet), `app/core/http.py`, `app/stt/`, `modules/{finance,gmail,jobs,monitoring}` hali YO'Q (4.2 reja).
+
+### 4.2 Maqsadli tuzilma (BRIEF bo'yicha, Faza 3+ reja)
 
 ```
 app/
@@ -102,7 +146,9 @@ docs/ ...
 | monitoring | URL uptime, GitHub | monitoring-engineer | httpx, GitHub | `status_summary()` |
 | reports | 08:00 / 20:00 hisobot yig'ish | bot-ux-engineer | barcha modul `api.py` | `build_morning()`, `build_evening()` |
 
-Bog'liqlik yo'nalishi: `reports -> (hamma modul api)`, `jobs -> gmail.api` (hh xatlarini olish uchun), `* -> llm, core`. Sikl taqiqlangan (`import-linter` CI'da tekshiradi, standart sifatida qabul qilindi).
+Bog'liqlik yo'nalishi: `reports -> (hamma modul api)`, `jobs -> gmail.api` (hh xatlarini olish uchun), `* -> llm, core`. Sikl taqiqlangan. `import-linter` standart sifatida qabul qilingan, lekin **hali CI'da yo'q** (`pyproject.toml`/`ci.yml` da topilmadi) — reja (devops + backend-core).
+
+Holat: amalda — core, bot, llm, scheduler, reminders, notes, reports. Reja — finance (Faza 3), gmail (Faza 4), jobs, monitoring, stt.
 
 ## 6. Asosiy ma'lumot oqimlari
 
@@ -135,7 +181,7 @@ sequenceDiagram
 2. Due-checker har 30s `reminder_fires.status='pending' AND fire_at<=now` ni claim qiladi -> Telegram yuboradi -> `sent`.
 3. Takroriy eslatma: fire yuborilgach keyingi vaqt **kod** bilan hisoblanadi (`dateutil.rrule`), LLM qayta chaqirilmaydi.
 
-### 6.3 Gmail digest
+### 6.3 Gmail digest (reja, Faza 4)
 ```mermaid
 flowchart LR
   A[scheduled job gmail.sync<br/>har 10 daqiqa] --> B[history.list / messages.list<br/>yangi ID'lar]
@@ -170,7 +216,7 @@ flowchart LR
 - `AUTO_APPLY` flag arxitekturada bor (standart `false`), lekin hh uchun ariza API'si yo'q, shuning uchun hozir hech qanday auto-submit adapteri yo'q. Yoqish = egasi ruxsati + yangi ADR.
 - Javob/taklifni aniqlash: `gmail` yangi xatni `jobs.on_email` hook'iga beradi; sender domen (`hh.uz`, `hh.ru`, kompaniya domeni) + kalit so'zlar bo'yicha qoidaviy, noaniqda LLM cheap -> `application_events` -> darhol Telegram xabar.
 
-### 6.5 Moliya
+### 6.5 Moliya (reja, Faza 3)
 - Qoidaviy parser birinchi: `(<so'z>) (<son>)( ming| mln| k)?` -> summa UZS minor units. Kirim kalit so'zlari (maosh, oylik, kirim, tushdi). Kategoriya: `category_aliases` lug'ati.
 - Qoida ishlamasa yoki ishonch < 0.8 -> LLM cheap `parse_finance` -> [Confirm]/[Edit].
 - Har yozuvdan keyin budget tekshiruv: 80% / 100% chegarasi, har (budget, period, threshold) uchun bitta alert (`budget_alerts` UNIQUE).
@@ -194,10 +240,10 @@ flowchart LR
 - **Logging:** JSON (stdout). Redaction filter: token, Authorization, email body, summa, telefon, karta-ga o'xshash raqamlar. INFO darajada faqat meta (modul, event, id, davomiylik).
 - **Xatolar:** global aiogram error handler + scheduler job wrapper -> `alerts.notify_owner()` (bir xil xato 30 daqiqada 1 marta).
 - **Health:** `aiohttp`/oddiy HTTP `127.0.0.1:8080/health` (DB ping, scheduler oxirgi tick yoshi < 2 daqiqa, polling tirik). Docker `HEALTHCHECK` shu endpointga.
-- **Crash heartbeat:** scheduler har tick'da `heartbeat` faylini yangilaydi; tashqi kuzatuv: Docker `restart: unless-stopped` + healthcheck. Ixtiyoriy tashqi dead-man switch: owner'ning o'zi `OPEN_QUESTIONS` da (healthchecks.io bepul tarif, # VERIFY).
-- **Backup:** kunlik `sqlite3 .backup` -> `age` bilan shifrlash -> lokal 7 kun + owner'ga Telegram document sifatida haftalik (shifrlangan). Restore ko'rsatmasi `docs/RUNBOOK.md` (devops). Bir marta sinash Faza 1 done mezoni.
+- **Crash heartbeat (amalda):** scheduler har tick'da `HeartbeatStore` (DB, `app/scheduler/heartbeat.py`) ni yangilaydi; toza to'xtashda `clean` belgisi, startda toza bo'lmagan to'xtash aniqlansa owner'ga `app.restart` alerti; tashqi kuzatuv: Docker `restart: unless-stopped` + healthcheck. Ixtiyoriy tashqi dead-man switch: owner'ning o'zi `OPEN_QUESTIONS` da (healthchecks.io bepul tarif, # VERIFY).
+- **Backup (amalda, `docker/backup/`, `docker-compose.yml` `backup` servisi):** kunlik (std 22:30 UTC = 03:30 Toshkent) `sqlite3.Connection.backup` snapshot (tmpfs) -> `integrity_check` -> `age -r $BACKUP_AGE_RECIPIENT` (serverda faqat public kalit) -> `/backups/daily/app-<UTC>.db.age`, yakshanba nusxasi `weekly/`. Retention **14 kunlik + 8 haftalik** (`BACKUP_KEEP_DAILY`, `BACKUP_KEEP_WEEKLY`). Backup konteyneri `network_mode: none`, non-root, read_only. Muvaffaqiyatdan keyin `backup-status` volume'ga mazmunsiz `backup_status.json` (`at`, sha256) yoziladi; bot uni `/backup-status` da **read-only** o'qiydi va `/backups` ni ko'rmaydi. Kunlik maintenance'da eskirgan/yo'q backup -> `alerts.notify_owner("backup.stale")`. Restore: `docker/backup/restore.sh`, `docs/RUNBOOK.md` 7; CI'da `scripts/test_backup_restore.sh`. **Telegram document sifatida haftalik yuborish qilinmagan**; tashqi (off-host) nusxa egasining tanlovi (`SECURITY.md` 3.2) — tanlanmaguncha yo'q.
 - **Retention:** `email_items` 90 kun, `llm_usage` 400 kun, `llm_cache` 30 kun, `vacancies` (ariza qilinmagan) 60 kun, `monitor` tarixi saqlanmaydi (faqat state). `settings` orqali o'zgartiriladi. Kunlik `maintenance.retention` job.
-- **/wipe:** ikki bosqichli tasdiq (tugma + "WIPE" so'zini yozish), modul bo'yicha yoki hammasi; oldin avtomatik shifrlangan backup.
+- **/wipe (amalda, `app/bot/services/wipe_flow.py`, `app/core/wipe.py`, `app/wiring.py::build_wipe_registry`):** ikki bosqichli tasdiq (tugma -> bir martalik `WIPE <kod>`, TTL 5 daqiqa), modul bo'yicha yoki `all` (`llm_cache, notes, pending_actions, reminders, reports, scheduled_jobs`). Wipe oldidan yangi backup **olinmaydi**; o'rniga oxirgi backup **yangiligi tekshiriladi** (fail-closed): `BackupStatus.wipe_hook` `/backup-status/backup_status.json` ni o'qiydi, fayl yo'q/buzuq/kelajakdagi vaqt yoki yoshi > `BACKUP_MAX_AGE_HOURS` (26) -> `wipe.backup_failed`, hech narsa o'chirilmaydi. `BACKUP_REQUIRED_FOR_WIPE` (default `true`; faqat dev'da `false`). Har modul natijasi `audit_log` ga (mazmunsiz). Notes o'chirilganda FTS5 `optimize` + `PRAGMA secure_delete=ON` + `wal_checkpoint(TRUNCATE)`. Wipe qilingan ma'lumot shifrlangan backuplarda 8 haftagacha qoladi (ogohlantirish matnida aytiladi). Batafsil: `SECURITY.md` 7.
 
 ## 9. Multi-user'ga keyin o'tish uchun qulay joylar (hozir QURILMAYDI)
 1. `users` jadvali bor, hamma user-owned jadvalda `user_id` FK. Hozir bitta qator (owner), startda seed.
@@ -231,7 +277,7 @@ Bu ro'yxat `OPEN_QUESTIONS.md` dagi "qabul qilingan standartlar" bilan bir xil; 
 | S15 | LLM tier | cheap: klassifikatsiya/ekstraksiya/score; strong: faqat cover letter |
 | S16 | STT | maksimal ovoz 60s; provayder owner kalitiga qarab (`ADR/0002`) |
 | S17 | Retention | 8-bo'limdagi qiymatlar |
-| S18 | Backup | kunlik, shifrlangan (`age`), 7 kun lokal + haftalik Telegram'ga |
+| S18 | Backup | kunlik, shifrlangan (`age`, serverda faqat public kalit), lokal 14 kunlik + 8 haftalik; `/wipe` oldidan oxirgi backup <= 26 soat (fail-closed); tashqi nusxa egasi tanlovi (Telegram document qilinmagan) |
 | S19 | Hosting | Hetzner CPX02 Helsinki, Docker compose, 1GB swap |
 | S20 | Ob-havo | Open-Meteo, Toshkent koordinatalari (41.31, 69.28), kesh 1 soat |
 | S21 | Til | Bot javoblari o'zbekcha (lotin), log/kod inglizcha |

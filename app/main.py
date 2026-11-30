@@ -161,6 +161,7 @@ async def _run(settings: Settings) -> None:
                 llm_cache=LLMCacheStore(factory, clock, timedelta(0)),
                 report_settings=scheduler_rt.report_settings,
                 jobs=scheduler_rt.scheduler.repo,
+                gmail=scheduler_rt.gmail,
             )
             dp = build_dispatcher(
                 OwnerOnlyMiddleware(
@@ -178,6 +179,7 @@ async def _run(settings: Settings) -> None:
                     "reminders": scheduler_rt.reminders,
                     "report_settings": scheduler_rt.report_settings,
                     "alerts": scheduler_rt.alerts,
+                    "gmail": scheduler_rt.gmail,  # None bo'lsa (GMAIL_ENABLED=false) handler yo'q
                     "notes": notes,
                     "confirmations": confirmations,
                     "reminder_flow": ReminderFlow(scheduler_rt.reminders, pending, confirmations),

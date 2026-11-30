@@ -203,10 +203,13 @@ async def test_batch_scales_max_tokens(
     out = {"items": [{"id": str(i), "category": "other", "summary": "s"} for i in range(10)]}
     provider = FakeProvider([json.dumps(out)])
     env = await make_env(session_factory, clock, provider)
-    items = [EmailItemIn(id=str(i), sender="a@b", subject="s", snippet="x") for i in range(10)]
+    items = [
+        EmailItemIn(id=str(i), sender="a@b", subject="s", snippet="x", sensitive=False)
+        for i in range(10)
+    ]
     await env.service.run(
         TaskName.EMAIL_CLASSIFY_SUMMARIZE,
-        EmailBatchInput(items=items),
+        EmailBatchInput(items=items, sensitive=False),
         output=EmailBatchOutput,
         user_id=env.user_id,
         batch_size=10,
@@ -415,7 +418,10 @@ def _email_env_payload(ids: list[str]):  # type: ignore[no-untyped-def]
     from app.llm.schemas.tasks import EmailBatchInput, EmailItemIn
 
     return EmailBatchInput(
-        items=[EmailItemIn(id=i, sender="a@b", subject="s", snippet="x") for i in ids]
+        items=[
+            EmailItemIn(id=i, sender="a@b", subject="s", snippet="x", sensitive=False) for i in ids
+        ],
+        sensitive=False,
     )
 
 

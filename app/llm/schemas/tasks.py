@@ -165,17 +165,34 @@ EmailCategory = Literal[
 
 
 class EmailItemIn(BaseModel):
+    """`sensitive` MAJBURIY (default yo'q; security N-5): chaqiruvchi lokal filtr natijasini
+    aniq beradi. `True` bo'lsa element YARATILMAYDI (ValidationError, fail-closed): sezgir xat
+    LLM kirishiga sxema darajasida kira olmaydi. Maydon provayderga/kesh kalitiga ketmaydi
+    (`exclude=True`)."""
+
     id: str
     sender: Annotated[str, Field(max_length=200)]
     subject: Annotated[str, Field(max_length=300)]
     snippet: Annotated[str, Field(max_length=500)]
+    sensitive: Annotated[bool, Field(exclude=True)]
+
+    @field_validator("sensitive")
+    @classmethod
+    def _never_sensitive(cls, v: bool) -> bool:
+        if v:
+            raise ValueError("sezgir xat LLM'ga yuborilmaydi")
+        return v
 
 
 MAX_EMAIL_BATCH = 10  # router.max_output_tokens yuqori chegarasi (security L-4)
 
 
 class EmailBatchInput(BaseModel):
+    """`sensitive` MAJBURIY batch bayrog'i (`LLMService.run` uni fail-closed tekshiradi);
+    elementlardan birortasi sensitive bo'lsa ham `True` bo'lishi shart."""
+
     items: Annotated[list[EmailItemIn], Field(min_length=1, max_length=MAX_EMAIL_BATCH)]
+    sensitive: Annotated[bool, Field(exclude=True)]
 
 
 class EmailItemOut(LLMModel):

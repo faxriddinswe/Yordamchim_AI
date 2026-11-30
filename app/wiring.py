@@ -19,6 +19,9 @@ from app.core.health import HealthService
 from app.core.wipe import Clearable, WipeRegistry, register_core_wipe
 from app.llm import purge_expired_llm_cache
 from app.llm.client import DisabledLLM, LLMClient
+from app.modules.gmail.service import GmailService
+from app.modules.gmail.wipe import register_wipe as register_gmail_wipe
+from app.modules.gmail.wiring import attach_gmail
 from app.modules.notes.service import NotesService
 from app.modules.reminders.api import FireProcessor, ReminderParser, ReminderService
 from app.modules.reminders.jobs import purge_old_reminders
@@ -59,6 +62,7 @@ def build_wipe_registry(
     report_settings: ReportSettings,
     jobs: JobRepository,
     clock: Clock | None = None,
+    gmail: GmailService | None = None,
 ) -> WipeRegistry:
     """`/wipe` registry'sining YAGONA yig'ilish joyi. Nomlar: notes, reminders, reports,
     scheduled_jobs, pending_actions, llm_cache. Yangi modul shu yerga bitta qator qo'shadi."""
@@ -69,6 +73,8 @@ def build_wipe_registry(
     register_reports_wipe(registry, report_settings)
     register_scheduler_wipe(registry, jobs)
     register_core_wipe(registry, session_factory, llm_cache)
+    if gmail is not None:
+        register_gmail_wipe(registry, gmail)  # faqat email_items + sinx; token alohida (disconnect)
     return registry
 
 
@@ -83,6 +89,7 @@ class SchedulerRuntime:
     report_builder: ReportBuilder
     maintenance: Maintenance
     fetcher: AiohttpJsonFetcher
+    gmail: GmailService | None = None
 
     async def stop(self) -> None:
         """Toza to'xtatish: loop to'xtaydi, heartbeat 'clean' deb belgilanadi."""
@@ -101,6 +108,8 @@ class SchedulerRuntime:
                 extra={"event": "heartbeat.fail", "error_type": type(exc).__name__},
             )
         await self.fetcher.close()
+        if self.gmail is not None:
+            await self.gmail.close()
 
 
 async def start_scheduler(
@@ -181,6 +190,21 @@ async def start_scheduler(
     register_maintenance_job(registry, maintenance)
     await ensure_maintenance_job(scheduler.repo, clock, ctx)
 
+    # --- Gmail (GMAIL_ENABLED=true bo'lsa) ---
+    gmail = await attach_gmail(
+        settings,
+        session_factory,
+        clock,
+        ctx,
+        llm=llm,
+        notifier=notifier,
+        alerts=alerts,
+        registry=registry,
+        jobs=scheduler.repo,
+        builder=builder,
+        maintenance=maintenance,
+    )
+
     # SIGTERM/SIGINT: app/main.py (`install_shutdown_signals` + aiogram handle_signals) ->
     # finally'da SchedulerRuntime.stop() -> heartbeat clean=True.
     task = asyncio.create_task(scheduler.run(), name="scheduler")
@@ -196,4 +220,5 @@ async def start_scheduler(
         builder,
         maintenance,
         fetcher,
+        gmail,
     )

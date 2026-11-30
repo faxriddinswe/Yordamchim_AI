@@ -383,7 +383,10 @@ async def test_batch_size_derived_from_payload(
     env = await make_env(session_factory, clock, provider)
     await env.service.run(
         TaskName.EMAIL_CLASSIFY_SUMMARIZE,
-        EmailBatchInput(items=[EmailItemIn(id="0", sender="a@b", subject="s", snippet="x")]),
+        EmailBatchInput(
+            items=[EmailItemIn(id="0", sender="a@b", subject="s", snippet="x", sensitive=False)],
+            sensitive=False,
+        ),
         output=EmailBatchOutput,
         user_id=env.user_id,
         batch_size=10_000,

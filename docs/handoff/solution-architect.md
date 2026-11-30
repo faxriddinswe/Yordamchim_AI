@@ -46,8 +46,23 @@ Sana: 2026-11-30. Feature kodi yozilmadi (faqat hujjatlar).
 - Muhim: 7.2 **talab**, kodda hali ulanmagan (`WipeFlow(backup=None)`, P2-M2). Variant (c) minimal talab sifatida yozildi; (a)/(b) egasi tanlasa ADR bilan.
 - ARCHITECTURE.md:198, :200, S18 hali eski (7 kun lokal + haftalik Telegram, "oldin avtomatik backup"); haqiqat: 14 kunlik + 8 haftalik, Telegram document qilinmagan, wipe oldidan yangilik tekshiruvi. Keyingi ARCHITECTURE yangilanishida moslash kerak.
 
+## Faza 2 (yakun): ARCHITECTURE.md va SECURITY.md haqiqiy holatga moslandi (2026-11-30)
+Faqat hujjat; kod yozilmadi. Manba: backend-core, devops, security-reviewer handofflari + kod grep (`secure_delete`, `wal_checkpoint`, `optimize`, `wipe_hook`, `BACKUP_*`, `network_mode`, `KEEP_DAILY/WEEKLY`, `configure_audit`, `reminder.%`, i18n `wipe.warn`).
+- `docs/ARCHITECTURE.md`: holat Faza 2; yangi 4.1 "Faza 1-2 haqiqiy tuzilma" (`app/main.py` entrypoint, `app/wiring.py` kompozitsiya ildizi: `start_scheduler`, `build_wipe_registry`; `app/scheduler`, `modules/{reminders,notes,reports}`, migratsiyalar 0001-0003); 4.2 maqsadli tuzilma reja; 6.3 Gmail (Faza 4) va 6.5 Moliya (Faza 3) "reja" belgisi bilan, mazmuni o'zgarmadi; 8-bo'lim Backup (14 kunlik + 8 haftalik, Telegram document qilinmagan, `backup-status` ro), /wipe (yangi backup emas, yangilik tekshiruvi fail-closed 26 soat, `BACKUP_REQUIRED_FOR_WIPE`), heartbeat DB'da; S18 yangilandi.
+- `docs/SECURITY.md`: P2-M1, P2-M2, P2-L1..L5, P2-I4/I5 "yopilgan/amalda" (fayl havolalari bilan, 11-bo'lim jadvali); P2-L6 matni amalda; 7.2 haqiqiy mexanizm (holat fayli, `/backup-status:ro`, MISSING/STALE, sozlamalar); STRIDE R va I qatorlari amalda.
+
+Kuzatilgan nomuvofiqliklar (orkestratorga):
+1. `app/wiring.py` "yagona" kompozitsiya ildizi emas: `main.py` LLM, `NotesService`, `PendingStore`, `WipeFlow`, dispatcher'ni o'zi yig'adi. Hujjatda shunday aniq yozildi; to'liq ko'chirish kerakmi — backend-core qarori.
+2. `import-linter` ARCHITECTURE'da standart, lekin CI/pyproject'da yo'q.
+3. `app/modules/reports/texts.py` `reminders.texts` ni to'g'ridan-to'g'ri import qiladi (api.py qoidasiga zid, kichik).
+4. `wipe.warn` "24 soatgacha" deydi, chegara 26 soat; "oxirgi backup: <vaqt>" yo'q (bot-ux, Info).
+5. `wipe.backup_failed` `audit_log` ga yozilmaydi (P2-L2 qoldig'i, bot-ux).
+6. Prod'da `BACKUP_REQUIRED_FOR_WIPE=false` kod bilan taqiqlanmagan.
+7. Yopilgan bandlarni security-reviewer hali qayta sharhlamagan.
+8. `docs/DB_SCHEMA.md` FTS ustuni (`search_text`) farqi hali tekshirilmadi (bu vazifa doirasidan tashqari).
+
 ## Ochiq xavflar
-- **P2-M2 / P2-M1** (SECURITY.md 11): prod'da `/wipe` ishlatilishidan oldin yopilishi shart.
+- ~~P2-M2 / P2-M1~~ yopilgan (yuqorida); security-reviewer tasdig'i kutilmoqda.
 - **hh integratsiyasi asosiy qiymatining bir qismini yo'qotdi**: avto-ariza imkonsiz; email-alert manbasi hh.uz funksiyasiga bog'liq (tasdiqlanmagan). Agar xabarnoma bo'lmasa — faqat qo'lda manba qoladi.
 - **Google OAuth token muddati**: noto'g'ri publishing status bilan Gmail har 7 kunda uziladi; kod reauth oqimini albatta qo'llashi kerak.
 - **1 GB RAM**: matplotlib + Python OOM xavfi; kuzatish va kerak bo'lsa CPX12 (byudjetdan oshadi).

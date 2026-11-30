@@ -73,3 +73,30 @@ To'liq jadval: `ARCHITECTURE.md` 10-bo'lim (S1-S24). Qisqacha:
 | Eslatma xabari tugmalari (Snooze/Done/Delete) | bot-ux: `TelegramNotifier(reminder_markup=...)` |
 | LLM `ReminderOutput.tz` maydoni e'tiborsiz (user tz ishlatiladi) | llm-engineer bilan kelishilgan farazga qarang handoff |
 | Report/maintenance retention: `llm_usage` 400 kun, tugagan eslatmalar 90 kun, bajarilgan bir martalik joblar 7 kun | qiymatlar kodda; `settings` orqali sozlash keyingi qadam |
+
+## G. finance-engineer # VERIFY (2026-11-30)
+| Mavzu | Holat |
+|---|---|
+| UZS minor unit = 2 | YOPILDI: SIX ISO 4217 `list-one.xml` (`CcyMnrUnts=2`) va Wikipedia ISO 4217 jadvali. Amalda tiyin muomalada yo'q, shuning uchun UI faqat tiyin nolga teng bo'lmasa ko'rsatadi |
+| Qoidaviy parser kalit so'zlari (`app/modules/finance/defaults.py`) uz/ru/en subset, real foydalanishda to'ldiriladi; "5k" kabi kategoriyasiz xabar doim tasdiq so'raydi | Egasi 1-2 haftalik haqiqiy xabarlar bilan sinaydi (OPEN: qaysi so'zlar kategoriyasiz qolyapti) |
+| LLM `finance_parse` v2 real modelda sinalmagan (kalit yo'q); qoidaviy parser birinchi qatlam, LLM faqat summa bor, lekin ishonch < 0.8 bo'lganda | `python -m tests.eval.run --live` (llm-engineer) |
+| Q3 (kategoriya/limit): javob yo'q — standart 13 kategoriya, limit YO'Q (alert yo'q); `/budget` orqali qo'shiladi | Q3 javobi kelganda `set_budget` bilan o'rnatiladi |
+| `send_photo` (hisobot diagrammasi) `TelegramNotifier`da yo'q: haftalik/oylik hisobot hozir faqat matn yuboradi | bot-ux/scheduler: `TelegramNotifier.send_photo(telegram_user_id, photo: bytes, caption) -> int | None` qo'shsin (handoff/finance-engineer.md) |
+| matplotlib 3.11.2 + numpy 2.5.5 + pillow 13.0.0 (image +~80 MB), read-only konteynerda `MPLCONFIGDIR=/tmp/mplconfig` (tmpfs `/tmp` noexec — shrift keshi uchun yetarli) | docker image'da real build bilan sinalmadi (# VERIFY, devops) |
+| Humo avtomatlashtirish variantlari | `docs/research/humo-options.md` (faqat taqqoslash; egasi tanlamaguncha qurilmaydi). Humo SMS/push/bot xabar formatlari TEKSHIRILMAGAN (egasi namunasi kerak) |
+
+## G. integrations-engineer-gmail # VERIFY (2026-11-30, Faza 4)
+Haqiqiy Google client yo'q: hammasi fake Gmail klienti bilan sinalgan; haqiqiy chaqiruv sinalmagan.
+| Mavzu | Holat |
+|---|---|
+| Google **Personal** audience mavjudligi | RASMIY hujjatda bor (support.google.com/cloud/answer/15549945: verifikatsiya/100 cheklov/7 kunlik token yo'q; tanlov doimiy). Egasining konsolida taklif qilinishi (# VERIFY, Q9) |
+| Telegram orqali ulash (havola + loopback manzilni yuborish) | OOB bekor (rasmiy); device flow `gmail.readonly` ni QO'LLAMAYDI (rasmiy ro'yxat: email/openid/profile/drive.appdata/drive.file/youtube). Loopback manzilni qo'lda yuborish texnik jihatdan loopback oqimining varianti, haqiqiy client bilan sinalmagan; CLI `auth` zaxira |
+| `access_type=offline` + `prompt=consent` desktop client'da | Hujjatda installed app uchun refresh token "doim" qaytariladi; parametrlar zararsiz deb qo'shilgan, sinalmagan |
+| `In production` unverified + restricted scope token muddati | Hujjat: faqat Testing+External 7 kun. Production'da 7 kunsiz ishlashi hujjatdan kelib chiqadi; amalda kuzatilmagan |
+| Gmail `q=newer_than:Nd` (messages.list) | Gmail qidiruv sintaksisi; `messages.list` sahifasi `q`ni "Gmail search box bilan bir xil" deydi, `newer_than` nomi alohida tasdiqlanmagan |
+| `format=metadata` javobida `snippet` | Hujjat aniq aytmaydi; amalda qaytadi deb faraz (Gmail API'da snippet har formatda). Real chaqiruvda tekshirish |
+| `Authentication-Results` metadata header | `metadataHeaders` bilan so'raladi; Gmail har doim qo'shishi/formati tasdiqlanmagan. Faqat `auth_pass` belgisi (dkim/spf pass) hodisaga beriladi, jobs qaroriga ishonmaslik kerak |
+| `CATEGORY_PURCHASES` label | Yangi Gmail "Purchases" kategoriyasi; nomi tasdiqlanmagan. Yumshoq sezgir belgi sifatida |
+| yarl/aiohttp `params` ro'yxat qiymati (`labelIds=[INBOX]`) | yarl bilan sinalgan; haqiqiy Gmail bilan emas |
+| Kvota | rasmiy: messages.get 20 birlik (metadata), list 5, history 2, profile 1; 6000 birlik/daq (user/loyiha). Limiter 4500/daq |
+| LLM kesh retention (30 kun) email xulosalari uchun | o'zgarmadi; `llm_cache` kirishi maskalangan snippet'ni xesh sifatida saqlaydi (matn emas), `response` xulosa. Egasi qarori |
