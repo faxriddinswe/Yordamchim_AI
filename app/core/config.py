@@ -10,10 +10,11 @@ import base64
 import binascii
 import re
 import sys
+from decimal import Decimal
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.errors import ConfigError
@@ -43,6 +44,32 @@ class Settings(BaseSettings):
     health_host: str = "127.0.0.1"
     health_port: Annotated[int, Field(ge=1, le=65535)] = 8080
     scheduler_tick_seconds: Annotated[int, Field(ge=1, le=3600)] = 30
+
+    # --- LLM (ADR-0004). llm_provider=None -> LLM o'chiq (faqat qoidaviy parserlar) ---
+    llm_provider: Literal["anthropic", "openai", "gemini"] | None = None
+    anthropic_api_key: SecretStr | None = None
+    openai_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None  # faqat PAID tier (free tier ma'lumotni o'qitadi)
+    llm_model_cheap: str | None = None  # None -> provayderning standart modeli
+    llm_model_strong: str | None = None
+    llm_monthly_budget_usd: Annotated[Decimal, Field(gt=0, le=1000)] = Decimal(3)
+    llm_hard_cap_usd: Annotated[Decimal, Field(gt=0, le=1000)] = Decimal(5)
+    llm_cache_ttl_days: Annotated[int, Field(ge=1, le=365)] = 30
+    llm_request_timeout_seconds: Annotated[int, Field(ge=5, le=300)] = 30
+    llm_max_repair_retries: Annotated[int, Field(ge=0, le=2)] = 1
+
+    @model_validator(mode="after")
+    def _check_llm(self) -> Settings:
+        if self.llm_provider is not None:
+            key = getattr(self, f"{self.llm_provider}_api_key")
+            if key is None or not key.get_secret_value().strip():
+                raise ValueError(
+                    f"LLM_PROVIDER={self.llm_provider} uchun {self.llm_provider.upper()}_API_KEY"
+                    " majburiy"
+                )
+        if self.llm_hard_cap_usd < self.llm_monthly_budget_usd:
+            raise ValueError("LLM_HARD_CAP_USD LLM_MONTHLY_BUDGET_USD dan kichik bo'lmasligi kerak")
+        return self
 
     @field_validator("telegram_bot_token")
     @classmethod

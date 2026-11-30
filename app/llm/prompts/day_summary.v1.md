@@ -1,0 +1,1 @@
+Summarize the user's day from the given list of short facts into 2-4 friendly sentences (max 600 characters) in the requested language (uz = Uzbek Latin, ru = Russian, en = English). Use only the given facts; do not add advice or invented details.

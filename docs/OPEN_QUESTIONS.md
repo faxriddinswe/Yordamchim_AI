@@ -51,3 +51,11 @@
 To'liq jadval: `ARCHITECTURE.md` 10-bo'lim (S1-S24). Qisqacha:
 - Scheduler: DB-driven due-checker (`ADR/0001`). STT: provayder API (`ADR/0002`). Hosting: Hetzner CPX02 (`ADR/0003`). LLM: wrapper, cheap/strong tier, byudjet $3 / hard cap $5 (`ADR/0004`). DB: SQLite -> Postgres yo'li (`ADR/0005`). Jobs: email-alert manba, faqat qo'lda ariza (`ADR/0006`).
 - Eslatma offsetlari -1 kun / -1 soat / 0; hisobotlar 08:00 / 20:00; valyuta UZS (minor units); budget alert 80/100%; moliya confirm chegarasi 0.8; Gmail har 10 daq; jobs score >= 70, kuniga 5 qoralama; monitoring 5 daq / 3 xato / 30 daq cooldown; retention: email 90 kun, LLM kesh 30 kun, vakansiyalar 60 kun; backup kunlik shifrlangan; bot tili o'zbek (lotin).
+
+## E. llm-engineer # VERIFY (2026-11-30, mas'ul: llm-engineer)
+| Mavzu | Holat |
+|---|---|
+| Real API bilan adapterlar (reasoning_effort/thinking_level/output_config qiymatlari) | birinchi kalit kelganda tekshiriladi (Q4/Q12) |
+| Model nomlari/narxlar/cached-input narxlari | `app/llm/pricing.py`, `router.py` — provayder sahifasidan qayta tekshirish |
+| Thinking token headroom (500) | 1-oy loglari bilan |
+| `application_reply_classify` kritikmi | hozir nomuhim (ADR'da ko'rsatilmagan) — solution-architect tasdiqlasin |
