@@ -73,3 +73,50 @@ workflow_data nomlari: `reminders`, `report_settings`, `alerts`, `notes`, `confi
 6. `/wipe` kodi xabar matnida ko'rinadi (plain text, parse_mode yo'q); begona kirishdan OwnerOnly middleware himoya qiladi.
 7. Ovozli xabar qabuli hali yo'q (STT keyingi qadam); matn bo'lmagan kontent `error.unsupported`.
 8. `tests/test_owner_only.py`: asyncio `Task-N` nomi "-100"/"999" tekshiruvlarini buzgani uchun tuzatildi (regex bilan olib tashlanadi).
+
+
+# Faza 3-4 integratsiyasi: Moliya + Gmail + wiring (2026-11-30)
+
+ruff, ruff format, mypy strict (219 fayl) toza; 725 test yashil (23 yangi: `tests/test_bot_finance_gmail.py`); umumiy coverage 96%.
+
+## Nima qilindi
+| Joy | Mazmun |
+|---|---|
+| `app/wiring.py` | `FinanceService` (LLM o'chiq bo'lsa `None`; sender = `TelegramNotifier`), `YesterdaySpendSection` + `TodayBudgetSection` -> `ReportBuilder`, `register_finance_jobs` + `ensure_finance_jobs`, `maintenance.register("finance_deleted", finance.purge_deleted)`, `build_wipe_registry` ichida `register_finance_wipe` (nom `finance`; endi nomlar: finance, llm_cache, notes, pending_actions, reminders, reports, scheduled_jobs, + gmail). `SchedulerRuntime.finance` |
+| `app/main.py` | `FinanceFlow`, `GmailFlow`, `TextRouter` servislari; `build_wipe_registry(..., clock=clock)` (audit); `WipeFlow(last_backup=, backup_max_age_hours=)`; workflow_data: `finance`, `finance_flow`, `gmail_flow`, `text_router`, `gmail` (None bo'lishi mumkin) |
+| `app/bot/scheduler_notifier.py` | `TelegramNotifier.send_photo(telegram_user_id, photo, caption) -> message_id` (`BufferedInputFile`, caption <= 1000 belgi). Matn/caption/rasm logga yozilmaydi. Haftalik/oylik hisobot job'i `getattr(sender, "send_photo")` orqali diagramma yuboradi |
+| `app/bot/handlers/finance.py`, `services/finance_flow.py` | /fin, /expenses, /income (`[week\|month]`, oxirgi 10 ta), /editentry `<id> summa\|kategoriya\|izoh <qiymat>`, /delentry `<id>` (Confirm/Cancel), /categories (`add <nom> [kirim]`, `rename <id> <nom>`, `archive <id>`, `restore <id>`), /budget `<kategoriya\|umumiy> <summa>` va `/budget remove <kat>`, /budgets, /report `week\|month` (rasm + matn), /export (CSV hujjat). Alert xabarlari `FinanceService` ichida notifier orqali yuboriladi (bot ularni takrorlamaydi) |
+| `app/bot/handlers/routing.py`, `services/text_router.py`, `keyboards/route.py` | Erkin matn yo'naltirish (pastda) |
+| `app/bot/handlers/gmail.py`, `services/gmail_flow.py` | /gmail connect, code, status, digest, sync, disconnect |
+| `app/bot/services/wipe_flow.py`, `i18n.py` | `wipe.warn`: haqiqiy chegara (`settings.backup_max_age_hours`, 26) + "Oxirgi backup: <mahalliy vaqt>" (`BackupStatus.last_backup_at`; noma'lum bo'lsa "noma'lum"); `wipe.backup_failed` endi `audit_log` ga `wipe.backup_failed` (entity = modullar) yoziladi |
+| `app/core/config.py` | `APP_ENV=prod` va `BACKUP_REQUIRED_FOR_WIPE=false` -> fail-fast xato (`_check_prod_backup`) |
+| `app/modules/finance/routing.py` (+ `api.py` eksport) | Yangi, kichik: `looks_like_expense(text)` (qoidaviy parser: summa > 0 VA kategoriya kalit so'zi) va `parse_amount(text)` ("30k" -> (3000000, "UZS")), LLM/DB'siz. Finance ichki mantiqi o'zgarmadi |
+| `tests/` | `bot_helpers.build_harness(gmail=, **wipe_kw)` finance/gmail servislari bilan; `test_wipe_modules` nomlari `finance` bilan; `test_alerts_heartbeat_maintenance` finance job kindlari |
+
+## Yo'naltirish qoidasi (erkin matn: moliya yoki eslatma; LLM ISHLATILMAYDI)
+`app/bot/parsing.py::route_text` (+ `TextRouter`). Tartib: boshqa buyruq/"Saqla:"/wipe kodi -> **moliya/yo'naltirish** -> eslatma fallback. [Edit] holatidagi (FSM) matn yo'naltirilmaydi.
+1. `E` = soat belgilari ("10:30", "5da") olib tashlangan matnda `looks_like_expense` (qoidaviy summa + kategoriya kalit so'zi). `T` = eslatma ishorasi (ertaga, indin, eslat, remind, завтра, hafta kunlari, soat/daqiqa, soat belgisi). "bugun/kecha" ishora EMAS (xarajat sanasi).
+2. `E` va not `T` -> moliya ("taksi 25000", "maosh 5 mln", "kecha taksi 30k").
+3. `E` va `T` -> so'raladi: [Xarajat] [Eslatma] [Bekor] (pending `route.choice`, TTL 15 daq, ikki marta bosish "eskirgan"; "taksi ertaga 25000").
+4. Aks holda -> eski eslatma oqimi (`looks_like_reminder` darvozasi): "ertaga 10:00 taksi chaqirish", "ertaga 5da dars" (summa emas, soat).
+Moliya oqimi: ishonch >= 0.8 -> darhol yoziladi; past -> `stash` + [Confirm]/[Edit]/[Cancel]; Edit -> foydalanuvchi matnni qayta yozadi -> `add_from_text(trusted=True)`. Idempotency `tg:<message_id>`; tasdiqda `pending:<id>`.
+
+## Qarorlar / chetlanishlar
+- Tasdiqda `FinanceService.confirm_pending` EMAS, `add_parsed(ParsedEntry.from_payload(payload), key=f"pending:{id}")` chaqiriladi: `ConfirmationService.handle` pending'ni o'zi claim qiladi, `confirm_pending` esa yana claim qilardi (ikkinchisi doim None). Natija bir xil (bir xil idempotency kaliti), qo'shimcha `ValidationFailed` -> "summa noto'g'ri".
+- `/delentry` va `/gmail disconnect` alohida [Tasdiqlash]/[Bekor] bilan (pending `finance.delete`, `gmail.disconnect`).
+- `/gmail code <manzil>`: xabar servisdan OLDIN `message.delete()` bilan o'chiriladi; o'chmasa javobda "OGOHLANTIRISH: o'zingiz o'chiring". Xato xabarlarida faqat `e.code` (sir yo'q). Kod/manzil logga yozilmaydi. `gmail=None` -> har kichik buyruq "Gmail sozlanmagan" (kod xabari baribir o'chiriladi).
+- `/gmail digest`: jo'natuvchi FAQAT ismi (manzil ko'rsatilmaydi), sezgir xatlar faqat soni.
+- Ovozli xabar qabuli (STT) hali yo'q: `FinanceFlow.add_text(source="voice")` tayyor, lekin handler yo'q (matn bo'lmagan kontent `error.unsupported`).
+
+## # VERIFY
+1. Real Telegram bilan hech narsa sinalmadi (feed_update + `Message.*` monkeypatch). `message.delete()` private chatda foydalanuvchi xabarini o'chira olishi (Bot API: private chatlarda ruxsat) real bot bilan tasdiqlanmagan.
+2. `answer_photo`/`answer_document` real chaqiruvi (BufferedInputFile) sinalmadi; `send_photo` fake bot bilan.
+3. Qoidaviy `looks_like_expense` kalit so'zlari evristik (finance defaults). "dars" (Ta'lim) kabi so'zlar vaqt ishorasi bilan kelsa so'raladi; ishorasiz "dars 50000" -> xarajat.
+4. Diagramma birinchi chaqiruvda ~1-2 s (matplotlib shrift keshi), handler bu vaqtda bloklanmaydi (executor), lekin foydalanuvchi kutadi.
+5. Docker: matplotlib image hajmi (devops).
+
+## Ochiq xavflar
+- Eslatma matni xarajat kalit so'zi + summa + vaqt ishorasisiz bo'lsa ("dars 50000 to'lash" kabi) moliyaga ketadi; `/remind` bilan chetlab o'tiladi.
+- `/export` CSV Telegram orqali yuboriladi (izohlar bilan; egasi chatida qoladi). Maxfiylik: `/wipe finance` Telegram'dagi faylni o'chirmaydi.
+- `ConfirmationService` claim-then-handle: handler xatosida pending allaqachon sarflangan (foydalanuvchi qayta yozadi).
+- Kutilmagan test beqarorligi: bitta to'liq `pytest` yurishida `tests/test_bot.py::test_error_handler_replies_and_logs_no_content` bir marta yiqildi, qayta yurishlarda (3 marta) o'tdi (log capture tartibi; paralel agent yuki bilan bog'liq bo'lishi mumkin). Sababi tekshirilmadi.

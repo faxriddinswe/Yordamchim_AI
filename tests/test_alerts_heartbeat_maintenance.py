@@ -280,8 +280,12 @@ async def test_start_scheduler_wiring_crash_alert_health_and_clean_stop(
             "reports.morning",
             "reports.evening",
             "maintenance.retention",
+            "finance.report.weekly",
+            "finance.report.monthly",
         }
-        assert {"llm_cache", "reminders", "pending_actions"} <= set(rt.maintenance.names)
+        assert {"llm_cache", "reminders", "pending_actions", "finance_deleted"} <= set(
+            rt.maintenance.names
+        )
         r = await rt.reminders.create(ctx, text="x", due_local=datetime(2026, 12, 5, 10, 0))
         assert r.id
     finally:

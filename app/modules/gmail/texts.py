@@ -6,7 +6,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from app.core.tz import to_local
-from app.modules.gmail.text import parse_sender
+from app.modules.gmail.text import domain_of, parse_sender, strip_urls
 
 REAUTH_ALERT = (
     "Gmail ulanishi uzildi (Google tokeni yaroqsiz: muddati tugagan yoki ruxsat bekor qilingan). "
@@ -15,9 +15,18 @@ REAUTH_ALERT = (
 REAUTH_LINE = "Gmail qayta ulanishi kerak: /gmail connect"
 
 
+UNVERIFIED_MARK = "[tasdiqlanmagan jo'natuvchi]"
+
+
 def short_sender(raw: str) -> str:
+    """`Ism (domen[.]uz)`: faqat display name aldamchi bo'lishi mumkin (P34-M3). Domen defang
+    qilinadi (`[.]`): Telegram yalang'och domenni havolaga aylantirmasin (P34-M2)."""
     name, addr = parse_sender(raw)
-    return (name or addr or "noma'lum")[:60]
+    name = strip_urls(name).strip()
+    dom = domain_of(addr).replace(".", "[.]") if addr else ""
+    if name and dom:
+        return f"{name[:40]} ({dom[:40]})"
+    return (name or dom or "noma'lum")[:60]
 
 
 def important_notification(sender: str, subject: str, summary: str, tag: str | None) -> str:

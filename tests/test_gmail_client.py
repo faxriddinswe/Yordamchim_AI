@@ -169,7 +169,10 @@ def raw_msg(mid: str = "m1") -> dict[str, object]:
                 {"name": "Subject", "value": "=?UTF-8?Q?Hello_=D0=9C=D0=B8=D1=80?="},
                 {"name": "List-Unsubscribe", "value": "<mailto:x@y>"},
                 {"name": "Precedence", "value": "bulk"},
-                {"name": "Authentication-Results", "value": "mx; dkim=pass header.d=example.com"},
+                {
+                    "name": "Authentication-Results",
+                    "value": "mx.google.com; dkim=pass header.i=@example.com header.d=example.com",
+                },
             ]
         },
     }
@@ -178,7 +181,7 @@ def raw_msg(mid: str = "m1") -> dict[str, object]:
 async def test_get_metadata_parse_and_404() -> None:
     tr = FakeTransport([ok(raw_msg()), HttpResponse(404, {})])
     c, _, _ = client(tr)
-    m = await c.get_metadata("m1")
+    m = await c.get_metadata("a1")
     assert m is not None
     assert m.sender.endswith("<Ali@Example.com>") and "Ali" in m.sender
     assert m.subject == "Hello Мир"
@@ -189,7 +192,7 @@ async def test_get_metadata_parse_and_404() -> None:
     req = tr.requests[0]
     assert req["params"]["format"] == "metadata"  # to'liq tana so'ralmaydi
     assert "Authentication-Results" in req["params"]["metadataHeaders"]
-    assert await c.get_metadata("gone") is None
+    assert await c.get_metadata("dead") is None
 
 
 def test_parse_metadata_defensive() -> None:

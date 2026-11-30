@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -25,6 +25,7 @@ from app.core.context import UserContext
 from app.core.db import UnitOfWork
 from app.core.errors import ValidationFailed
 from app.core.repositories import AuditRepository, ClaimedAction
+from app.core.tz import to_local
 from app.core.wipe import WipeRegistry
 
 INTENT_KIND = "wipe.intent"
@@ -33,6 +34,8 @@ CODE_TTL = timedelta(minutes=5)
 CODE_RE = re.compile(r"WIPE\s+([a-z2-7]{12})")
 
 BackupHook = Callable[[], Awaitable[None]]
+LastBackup = Callable[[], datetime | None]
+DEFAULT_BACKUP_HOURS = 26
 
 
 class WipeFlow:
@@ -45,12 +48,16 @@ class WipeFlow:
         clock: Clock,
         *,
         backup: BackupHook | None = None,
+        last_backup: LastBackup | None = None,
+        backup_max_age_hours: int = DEFAULT_BACKUP_HOURS,
     ) -> None:
         self._registry = registry
         self._pending = pending
         self._factory = session_factory
         self._clock = clock
         self._backup = backup
+        self._last_backup = last_backup
+        self._backup_hours = backup_max_age_hours
         confirmations.register(INTENT_KIND, self._on_intent)
 
     async def start(self, ctx: UserContext, arg: str) -> Reply:
@@ -64,9 +71,21 @@ class WipeFlow:
             return Reply(t("wipe.unknown", loc, modules=", ".join(names)))
         pid = await self._pending.create(ctx.user_id, INTENT_KIND, {"modules": modules})
         return Reply(
-            t("wipe.warn", loc, modules=", ".join(modules)),
+            t(
+                "wipe.warn",
+                loc,
+                modules=", ".join(modules),
+                hours=self._backup_hours,
+                last=self._last_backup_text(ctx),
+            ),
             confirm_keyboard(pid, ctx.user_id, locale=loc, with_edit=False),
         )
+
+    def _last_backup_text(self, ctx: UserContext) -> str:
+        at = self._last_backup() if self._last_backup is not None else None
+        if at is None:
+            return t("wipe.last_unknown", ctx.locale)
+        return f"{to_local(at, ctx.tz):%Y-%m-%d %H:%M}"
 
     async def _on_intent(
         self, ctx: UserContext, action: ConfirmAction, claimed: ClaimedAction
@@ -94,6 +113,10 @@ class WipeFlow:
             try:
                 await self._backup()
             except Exception:
+                async with UnitOfWork(self._factory) as uow:  # rad etilgan urinish izi (P2-L2)
+                    await AuditRepository(uow.session, self._clock).add(
+                        ctx.user_id, "wipe.backup_failed", entity=",".join(modules)
+                    )
                 return t("wipe.backup_failed", loc)
         try:
             report = await self._registry.wipe(ctx.user_id, only=modules)

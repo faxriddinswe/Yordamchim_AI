@@ -15,7 +15,8 @@ def _line(it: DigestItem) -> str:
     who = texts.short_sender(it.sender)
     body = it.summary if it.summary and it.summary != it.subject else ""
     head = f"{who}: {it.subject[:100]}" if it.subject else who
-    return f"{head} - {body[:150]}" if body else head
+    line = f"{head} - {body[:150]}" if body else head
+    return line if it.auth_pass else f"{line} {texts.UNVERIFIED_MARK}"
 
 
 class ImportantEmailsSection:

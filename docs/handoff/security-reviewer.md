@@ -269,3 +269,121 @@ Egasi: security-reviewer (orkestrator ruxsati bilan keyingi qadamda yangilayman)
 - P2-M1: backend-core-engineer (db pragmalar) + notes egasi. P2-M2: devops-engineer + bot-ux-engineer (egasi variantni tanlaydi).
 - P2-L1: scheduler-reminders-engineer + backend-core. P2-L2, P2-L6, P2-I1: bot-ux-engineer. P2-L3, P2-L4, P2-L5, P2-I4, P2-I5: devops-engineer.
 - SECURITY.md yangilash: security-reviewer / solution-architect.
+
+---
+
+## Faza 3-4 xavfsizlik sharhi (2026-11-30, `976ed0a..HEAD` = `a5565ac`: finance + Gmail)
+
+**Ko'rib chiqilgan:** `app/modules/gmail/*` (to'liq), `app/modules/finance/{parser,rules,export,charts,wipe,service,jobs}.py`, `app/llm/schemas/tasks.py`, `email_classify_summarize.v2.md`, `app/wiring.py`, `app/main.py`, migratsiyalar 0004/0005, `.env.example`, `.gitignore`, `.dockerignore`, `docker-compose.yml`, `docs/GMAIL_SETUP.md`, `docs/SECURITY.md`. **Kod o'zgartirilmadi.** Working tree'dagi commit qilinmagan bot-ux fayllari (`app/bot/handlers/gmail.py`, `gmail_flow.py`, finance handlerlari) bu sharh doirasiga KIRMAYDI (faqat ko'z yugurtirildi, quyida Info).
+
+### Xulosa
+- **Ochiq High: BOR (1 ta, P34-H1).** Faza 3-4 **TASDIQLANMAYDI**: finance qismi o'zi bo'yicha muammosiz (faqat Info), lekin Gmail'ni prod'da `GMAIL_ENABLED=true` + `GMAIL_LLM_ENABLED=true` bilan yoqish P34-H1 yopilmaguncha taqiqlanadi. Vaqtinchalik yechim: `GMAIL_LLM_ENABLED=false` (qoidaviy tasnif; mazmun LLM'ga ketmaydi) yoki Gmail o'chiq.
+- High 1, Medium 3, Low 9, Info 8.
+- Oldingi qoldiqlar: **N-5 yopildi** (`EmailItemIn/EmailBatchInput.sensitive` majburiy, `True` -> ValidationError/ValueError), **I-4 yopildi** (`cryptography==50.0.2` aniq pin), **I-2 qisman** (sxemali URL olib tashlanadi, yalang'och domen/`t.me`/`@user` qoladi -> P34-M2), **M-4 qoldig'i** Gmail filtri bilan qisman yopildi, qolgani P34-H1 ga o'tdi.
+
+### Haqiqatan bajarilgan tekshiruvlar
+| Tekshiruv | Natija |
+|---|---|
+| `uv export --frozen --no-emit-project --no-hashes` (221 qator) + `pip-audit==2.10.1 --disable-pip --no-deps` | `No known vulnerabilities found` (matplotlib 3.11.2, pillow 13.0.0, numpy 2.5.5, fonttools 4.69.1, contourpy 1.4.0, kiwisolver 1.5.1, pyparsing 3.3.3, cryptography 50.0.2 ham) |
+| `uv audit --frozen` (uv 0.13.8) | `Found no known vulnerabilities ... in 76 packages` |
+| gitleaks 8.30.1 (arxiv SHA256 `551f6fc8...` CI'dagi bilan mos) `detect --config .gitleaks.toml --redact` (11 commit) va `dir .` | **no leaks found** (ikkalasi) |
+| `.gitignore`: `secrets/` | `git check-ignore secrets/google_client.json` -> `.gitignore:44`. `.env.example` da faqat bo'sh/izohli `GMAIL_*` |
+| `pytest -q` (butun repo, working tree) | 699 passed, **3 failed** (`tests/test_bot_handlers.py`: commit qilinmagan bot-ux o'zgarishlari; HEAD kodiga aloqasi yo'q) |
+| Sezgir filtr yolg'on-manfiy sinovi (59 holat, uz/ru/en, homoglif, ko'rinmas belgi, to'liq kenglik/arab raqamlari, forward, display-name, exempt jo'natuvchi) + 13 ta real o'zbek bank xabari shakli | **18/59 FN** + realistik bank xabarlarining 9/13 i FN (P34-H1). Ushlanadi: to'liq kenglik/arab raqamlari, ZWJ, `kod`+raqam, `Tasdiqlash kodi 48 29 13`, `Код ...`, Google security/2SV, Telegram login code, exempt (hh.uz) jo'natuvchidagi OTP |
+| Isbot-test (pytest, scratchpad, loyiha fake'lari bilan, haqiqiy SQLite fayl): 6 ta sezgir xat (bank jo'natuvchi, parol tiklash, `Kod:`, bo'shliqli kod, `one‑time password` (U+2011), hh.uz + `Код для входа`) noyob markerlar bilan, LLM "hammasi important" javob beradi | Markerlar **hech birida yo'q**: LLM so'rovlari (system+user), `llm_cache` jadvali, BARCHA loggerlar (DEBUG, aiosqlite SQL parametrlari ham), `EmailEvent` hodisalari, Telegram bildirishnomalari, alertlar, 08:00 digest bo'limi, DB fayli + `-wal` + `-shm` baytlari. Oddiy xat LLM'ga ketgani va bildirishnoma kelgani tasdiqlandi (test haqiqatan ishlagan) |
+| Token baytlari: `begin_connect` -> `finish_connect` (FakeTransport, refresh `1//REFRESH-SECRET`, access `ya29.ACCESS`) | DB/WAL/SHM baytlarida `REFRESH-SECRET`, `ya29.ACCESS`, `1//` **yo'q** (Fernet). `code_verifier` token so'roviga ketadi |
+| State/CSRF | Noto'g'ri `state` -> `OAuthFlowError` (pending saqlanadi); muvaffaqiyatdan keyin xuddi shu manzil qayta -> `OAuthFlowError` (replay yo'q); `compare_digest`; TTL 10 daq; per-user |
+| Ortiqcha scope (`gmail.readonly` + `https://mail.google.com/`) | `ScopeNotAllowed` + `POST /revoke {"token": <refresh>}` (refresh token bekor qilinadi = butun grant). Kamaytirilgan scope (granular consent) ham rad etiladi |
+| `redact_text` Google tokenlari | `ya29.`, `1//...`, `GOCSPX-...`, `Bearer` maskalanadi; `?code=4/0A...&state=` **maskalanmaydi** (P34-L6) |
+| `clean_summary` (I-2) | `https://`, `HTTPS://`, `www.`, email, `Kod 998877` tozalanadi; `evil.com/login`, `t.me/evilbot`, `@evilbot`, `xn--...com`, to'liq kenglikdagi `ｈｔｔｐｓ://` **qoladi** (P34-M2) |
+| Bo'sh env (`GMAIL_SENSITIVE_SENDERS=`) | Standart bank domenlari ro'yxati `''` bilan almashtiriladi; `noreply@kapitalbank.uz` "Hisobga 100 000 UZS tushdi" -> sezgir EMAS (P34-M1) |
+| Google OAuth hujjatlari qayta tekshirildi (support.google.com/cloud/answer/15549945, developers.google.com/identity/protocols/oauth2, 2026-11-30) | **Personal** user type mavjud: "faqat ilovani YARATGAN bitta Google akkaunti", verifikatsiya va user cap yo'q, faqat setup'da tanlanadi, keyin o'zgartirib bo'lmaydi. 7 kunlik muddat faqat **External + Testing** ga tegishli. 100 refresh token/akkaunt/client, eng eskisi jimgina bekor; Gmail scope'li token parol o'zgarganda bekor; 6 oy ishlatilmasa bekor. `GMAIL_SETUP.md` bilan mos (bitta nuans P34-L9) |
+| Finance: CSV formula-injection (`csv_safe`), LLM yo'li maskalash, log chaqiruvlari, diagramma, wipe | Hammasi joyida (quyida); log `extra` larida summa/izoh/nom yo'q (grep) |
+
+### Yaxshi holatlar (tasdiqlandi)
+- **OAuth:** PKCE S256 (86 belgili verifier), 192-bit `state`, `compare_digest`, bir martalik pending, faqat `gmail.readonly` ham so'rovda (`build_auth_url` -> `validate_scopes`), ham javobda (aniq tenglik), ortiqcha scope -> revoke; `include_granted_scopes` yo'q; `TokenSet` repr'ida token yo'q; xato xabarlarida faqat Google `error` kodi (`_err` alnum, <40). CLI faqat `127.0.0.1` ga bog'lanadi, ekranga faqat havola va holat chiqaradi.
+- **Token saqlash:** `Fernet(JSON{refresh,access})` (`gmail_accounts.token_encrypted`), MultiFernet interfeysi, `rotate()`; `disconnect` Google'da revoke + lokal o'chirish (revoke xatosi o'chirishni to'xtatmaydi). Backup'da token faqat Fernet shifrida (+ age), ochish uchun `.env` dagi `APP_ENCRYPTION_KEY` ham kerak.
+- **Sezgir pipeline:** filtr LLM'dan, qoidaviy tasnifdan va dublikat xeshdan OLDIN; sezgir qator `sender/subject/summary/content_hash = NULL`; `EmailClassifier` ikkinchi to'siq; sxema darajasida `sensitive=True` element yaratib bo'lmaydi; hodisa/bildirishnoma/digest faqat `sensitive=False` qatorlardan; `counts` faqat son. QATTIQ qoidalar allow-list bilan o'chmaydi (testda hh.uz + OTP ushlandi).
+- **Prompt-injection:** asbobsiz, tasodifiy delimiter (Faza 1), prompt v2 "UNTRUSTED DATA", chiqish enum + id mosligi (`_id_mismatch` + classify'da fallback), summary `clean_summary` (<=200), bildirishnoma plain text, `parse_mode` yo'q.
+- **email_items maxfiyligi:** tana saqlanmaydi (`read_body` xotirada), snippet DB'ga yozilmaydi, retention 90 kun (`purge_expired`, maintenance), `content_hash` = HMAC(kalitdan hosila), `/wipe gmail` = items + sinx meta; `history_id` saqlab qolish qarori asosli (raqam, PII emas; o'chirilsa wipe qilingan xatlar qayta yuklanadi) - qabul qilinadi. Tokenning `/wipe all` ga kirmasligi `GMAIL_SETUP.md` 5 da ochiq yozilgan - qabul qilinadi (P34-L8 sharti bilan).
+- **Finance:** `csv_safe` `= + - @ TAB CR LF` (bosh bo'shliq/NBSP/BOM/ZWSP dan keyin ham) -> `'` prefiksi, faqat matnli ustunlar (`category`, `note`), qolganlari tizim qiymatlari; LLM'ga faqat qoidaviy ishonch < 0.8 va raqam bo'lsa, `prepare` (Luhn karta -> `[karta]`) + markaziy `mask_value` (OTP/CVV), <=500 belgi; LLM `note` qayta `mask_text`; `scrub_note` saqlashdan oldin; log'larda faqat id/threshold/kind/source; diagramma faqat kategoriya nomlari, jamilar va sanalar (izoh yo'q), `pyplot` siz Agg, `MPLCONFIGDIR` `/tmp` da (read-only konteyner); `/wipe finance` yozuvlar, kategoriyalar, byudjet+alertlar, `finance.%` pending/settings va `llm_cache(task='finance_parse')` ni o'chiradi.
+
+---
+
+### High
+
+**P34-H1. Sezgir filtr keng tarqalgan bank/OTP xat shakllarini o'tkazib yuboradi -> summa, karta oxirgi 4 raqami, qoldiq, OTP LLM provayderiga (va DB `subject`/`summary`, Telegram bildirishnomasiga) ketadi.**
+- BRIEF/SECURITY talabi: "bank/OTP/parol-tiklash xatlari LLM'ga HECH QACHON" (Faza 1 M-4: "Gmail'dan oldin fail-closed filtr, aks holda High"). Filtr bor, lekin evristikasi asosiy o'zbek bank xabari shaklini yopmaydi; sinovda (jo'natuvchi standart ro'yxatda bo'lmaganda) **FN**:
+  - `Kapitalbank` / `Pokupka: 50000 UZS, *4821, Ostatok: 1200000 UZS`; `Anorbank xabarnoma` / `Hisobga 1 500 000 UZS tushdi`; `Uzumbank` / `Xarid 45 000 so'm *4821`; `Hamkorbank` / `Oylik maosh 8 000 000 so'm`; `Pul oʼtkazmasi` / `Sizga 500 000 soʻm oʻtkazildi`; `Fwd: Kapitalbank` (egasining o'zi forward qilgan); `Payslip` / `Net pay 12 000 000 UZS`.
+  - OTP: `Use 482913 to sign in`, subject `482913`, `G-482913`, `Войти` / `Используйте 482913`, `Akkauntga kirish` / `4829 ni kiriting`.
+- Sabablar (`app/modules/gmail/filters.py`):
+  - `:77-83` `_SOFT_KEYWORDS` `\b(...|bank\w*|...)` - qo'shma nomlarda (`kapitalbank`, `anorbank`, `uzumbank`, `hamkorbank`) `\b` `bank` oldida yo'q -> mos kelmaydi; `pokupka/ostatok/xarid/qoldiq/tushdi/yechildi/o'tkazma/otkazildi/maosh/oylik/UZS/so'm/sum/сум` yo'q.
+  - `:64-69` karta naqshi `[*x•·]{2,}\d{4}` - bitta yulduzcha `*4821` (bank xabarlarida standart) ushlanmaydi.
+  - `:73-74, :124-125` raqamli kod faqat `kod/code/код/pin` so'zi bilan; `sign in / log in / вход / войти / kirish / login` + 4-8 raqam yo'q; subject faqat raqam (`482913`, `G-482913`) yo'q.
+  - `app/modules/gmail/config.py:267-273` standart bank domenlari to'liq emas (masalan octobank, garantbank, poytaxtbank, universalbank, aab, kdb, hayotbank, smartbank, tengebank, ziraatbank - # VERIFY domenlar egasining real xatlaridan), forward qilingan xat esa egasining o'z manzilidan keladi - domen qoidasi umuman ishlamaydi.
+- Ta'sir: real bank tranzaksiya xatlari (summa, qoldiq, karta oxiri, merchant) va ba'zi OTP'lar uchinchi tomon LLM'iga ketadi, `email_items.subject/summary` da 90 kun saqlanadi, LLM `important` desa Telegram'ga push qilinadi. Hujumchi kerak emas - oddiy kundalik pochta.
+- Tuzatish (integrations-engineer-gmail; testlar `tests/test_gmail_filters.py` ga, yuqoridagi barcha FN holatlar golden set sifatida):
+  1. `bank` ni so'z ichida ham ushlash: `\w*bank\w*|\w*банк\w*`; o'zbek/rus tranzaksiya lug'ati: `xarid|pokupka|покупк\w*|ostatok|остаток|qoldiq|tushdi|yechildi|списан\w*|зачислен\w*|o'?tkaz\w*|maosh|oylik|зарплат\w*|payslip|salary|statement|выписк\w*`.
+  2. **Summa + valyuta** QATTIQ qoida (allow-list bilan o'chmaydi): `\d[\d\s.,]{2,}\s?(uzs|so'?m|sum|сум|usd|rub|руб|eur|\$|€)` va teskari tartib.
+  3. Karta: `[*x•·]\s?\d{4}\b` (bitta belgi ham), `(ending|оканч\w*|tugaydigan)\s+(in\s+)?\d{4}`.
+  4. OTP: `(sign[- ]?in|log[- ]?in|вход\w*|войт\w*|kirish|login|verify|confirm)` + `_DIGIT_GROUP`; subject `^\W*[A-Z]{0,3}-?\d{4,8}\W*$`.
+  5. Forward: subject `^(fwd?|fw|пересл\w*|tf)\s*:` bo'lsa YUMSHOQ qoidalar ham QATTIQ hisoblansin (exempt bekor).
+  6. Gomoglif skeleti: `normalize` dan keyin kirill `а е о р с х у к і` -> lotin xaritasi bilan ikkinchi o'tish (P34-L ga qarang, shu yerda arzon).
+- **Gate:** tuzatish + golden set yashil bo'lguncha prod'da `GMAIL_LLM_ENABLED=false` (yoki `GMAIL_ENABLED=false`). Egasi `GMAIL_SENSITIVE_SENDERS` ga o'z banklarini qo'shishi yordam beradi, lekin forward va noma'lum domenlarni yopmaydi.
+
+### Medium
+
+**P34-M1. `GMAIL_SENSITIVE_SENDERS=` (bo'sh) standart bank ro'yxatini butunlay o'chiradi; `.env.example` aksini va'da qiladi.**
+- `app/modules/gmail/config.py:307` (`sensitive_senders: str = DEFAULT_...`), `.env.example` Gmail bo'limi: "bo'sh = standart ro'yxat". pydantic-settings bo'sh qiymatni default o'rniga qo'yadi (sinovda `repr(s.sensitive_senders) == ''`, `kapitalbank.uz` xati sezgir emas). Shuningdek `GMAIL_IMPORTANT_KEYWORDS=`, `GMAIL_JOB_SENDERS=`. Egasi namunani izohsiz nusxalasa bank filtrining bir qatlami jimgina o'chadi.
+- Tuzatish (integrations-engineer-gmail): sezgir ro'yxat **qo'shimcha** bo'lsin (`DEFAULT ∪ env`), standartni o'chirib bo'lmasin; boshqa ro'yxatlar uchun `env_ignore_empty=True` yoki validator (bo'sh -> default). Test: bo'sh env bilan `kapitalbank.uz` sezgir.
+
+**P34-M2. Telegram'ga ketadigan summary/subject'da yalang'och domen, `t.me/...`, `@username` qoladi (I-2 qisman) va Telegram ularni avtomatik havolaga aylantiradi.**
+- `app/modules/gmail/text.py:173` `_URL_RE` faqat `https?://|www.`; NFKC'siz (to'liq kenglikdagi `ｈｔｔｐｓ://` qoladi). `strip_urls` subject'ga ham (`sync.py:438`, `classify.py:83-103`) shu. Bot API `parse_mode` siz ham URL/mention entity'larini avtomatik aniqlaydi -> injection orqali "Muhim xat" bildirishnomasida bosiladigan `evil.com/login` / `t.me/evilbot`.
+- Tuzatish (integrations-engineer-gmail): NFKC'dan keyin URL regex; yalang'och domen naqshi `\b[\w-]+(\.[\w-]+)*\.[a-z]{2,24}\b(/\S*)?` -> olib tashlash yoki "defang" (`evil[.]com`); `\bt\.me/\S+`, `(?<!\w)@\w{4,32}` olib tashlash; test golden set. Ixtiyoriy: bildirishnomani `link_preview_options.is_disabled` bilan yuborish (bot-ux).
+
+**P34-M3. Bildirishnomada faqat display-name ko'rsatiladi va autentifikatsiya hisobga olinmaydi -> phishing kuchaytirgichi.**
+- `app/modules/gmail/texts.py:292-304` `short_sender` = display name (masalan "Kapitalbank Xavfsizlik" `<x@evil.example>` dan); LLM injection bilan `important` -> bot o'zi "Muhim xat: Kapitalbank Xavfsizlik" deb push qiladi. `auth_pass` (`client.py:158`) bildirishnomada ishlatilmaydi va o'zi ham zaif (P34-L3). Handoff buni ochiq xavf deb tan olgan.
+- Tuzatish (integrations-engineer-gmail + bot-ux): bildirishnoma/digestda `Ism (domen.uz)` ko'rsatish; DMARC/SPF/DKIM `pass` bo'lmagan xat uchun "tasdiqlanmagan jo'natuvchi" belgisi va darhol push o'rniga faqat digest; LLM `important` ni faqat `auth_pass` yoki `GMAIL_IMPORTANT_SENDERS`/kontakt bo'lsa push qilish.
+
+### Low
+
+- **P34-L1. `read_body` faqat birinchi 5000 belgini va faqat QATTIQ qoidalarni tekshiradi, lekin to'liq matnni qaytaradi.** `app/modules/gmail/service.py:438-441`. Hozir chaqiruvchi yo'q; jobs fazasida (vakansiya matni LLM'ga) yopilishi SHART: butun matnni tekshirish (bo'laklab), YUMSHOQ qoidalar ham, qaytarishdan oldin `mask_text` + uzunlik chegarasi. Egasi: integrations-engineer-gmail (jobs bilan).
+- **P34-L2. `message_id` validatsiyasiz URL yo'liga qo'yiladi.** `app/modules/gmail/client.py:295, 306` (`f"messages/{message_id}"`). `read_body` public API; `../` bilan boshqa `users/me/*` read-only endpointlarga yo'l. Tuzatish: `^[0-9a-fA-F]{1,32}$` tekshiruvi (yoki `quote(safe="")`). Egasi: integrations-engineer-gmail.
+- **P34-L3. `auth_pass` zaif:** `client.py:143,158` - birinchi `Authentication-Results` sarlavhasini (`setdefault`) oladi va istalgan `dkim=pass`/`spf=pass` ni qabul qiladi (hujumchining o'z domeni ham pass beradi; From bilan moslik yo'q). jobs (hh holati) unga tayanadi (SECURITY 2 S qatori). Tuzatish: faqat `mx.google.com` authserv-id'li sarlavha, `dmarc=pass` yoki `dkim=pass header.d=` From domeniga mos. Egasi: integrations-engineer-gmail.
+- **P34-L4. Kalit almashtirish amalda yo'q; shifr ochilmasa reauth oqimi ishlamaydi.** `app/modules/gmail/wiring.py:43` `TokenCipher(key)` - eski kalitlar uchun env yo'q (SECURITY 4 "MultiFernet bilan rotatsiya" faqat API darajasida). `APP_ENCRYPTION_KEY` almashsa/yo'qolsa (`accounts.py:137,147`) `GmailError(gmail_token_undecryptable)` -> har sinxda umumiy xato + scheduler alerti, `reauth_required` holati va "qayta ulang" xabari yo'q. RUNBOOK'da `APP_ENCRYPTION_KEY` ni parol menejerida saqlash (backup'dan tiklashda token uchun kerak) haqida so'z yo'q. Tuzatish: `APP_ENCRYPTION_KEYS_OLD` (vergulli, `SecretStr`) + startup'da `rotate()`; undecryptable -> `_on_reauth`; RUNBOOK 7.1 ga band. Egalar: integrations-engineer-gmail + backend-core + devops (RUNBOOK).
+- **P34-L5. Gmail client secret log redaction'ga ro'yxatdan o'tmagan.** `app/main.py:210-218` (`_runtime_secrets`) faqat core `Settings`; `GmailSettings.client_secret` va `client_file` dagi secret yo'q. Naqsh `GOCSPX-` ni ushlaydi, lekin eski formatdagi secret'lar ushlanmaydi. Tuzatish: `attach_gmail` da `register_secrets([client_secret])`. Egasi: integrations-engineer-gmail.
+- **P34-L6. Log redaction OAuth `code=` ni maskalamaydi.** `app/core/logging.py` naqshlari: `?code=4/0A...&state=...` o'zgarishsiz qoladi. Hozir hech bir log chaqiruvi manzilni yozmaydi (WIP handler ham), lekin defense-in-depth: `([?&](code|state)=)[^&\s]+` -> `\1[REDACTED]`. Egasi: backend-core-engineer.
+- **P34-L7. Qayta ulashda eski refresh token bekor qilinmaydi.** `app/modules/gmail/service.py:209-227` (`prompt=consent` har safar yangi token beradi). Eski token Google'da tirik qoladi (100 limitgacha). Tuzatish: `save_connected` dan oldin eski blob'dan refresh token olib `revoke` (best-effort). Egasi: integrations-engineer-gmail.
+- **P34-L8. `/wipe` Gmail ma'lumotini to'liq qamramaydi.** (a) `app/wiring.py:76-77`: `gmail` wipe faqat `GMAIL_ENABLED=true` bo'lsa ro'yxatga olinadi -> Gmail o'chirilgach `/wipe all` `email_items` va shifrlangan tokenni qoldiradi, retention ham ishlamaydi. (b) `app/modules/gmail/service.py:453-457`: `/wipe gmail` `llm_cache(task='email_classify_summarize')` dagi xulosalarni (30 kun) o'chirmaydi (P2-L1 analogi; finance buni qiladi). Tuzatish: repository darajasidagi gmail wipe'ni har doim ro'yxatga olish; `llm_cache` vazifa keshini o'chirish; test. Egasi: integrations-engineer-gmail + backend-core.
+- **P34-L9. Hujjatlar mos emas.** (a) `docs/SECURITY.md` hali "Faza 2": Gmail/finance `reja`, 3.1 jadvalda LLM'ga faqat `reminder_parse` deyilgan; email (sender, subject, <=500 snippet), `finance_parse`, Google API, Telegram (email sender-nomi/subject/xulosa, moliya alert/hisobot/diagramma/CSV) qatorlari, 5.7 (I-2), 11 (N-5/I-4 yopildi, P34-*) yangilanishi kerak. (b) `docs/GMAIL_SETUP.md:21`: Personal - rasmiy matn "faqat ilovani **yaratgan** Google akkaunti": Cloud project'ni o'qiladigan Gmail akkauntining O'ZI bilan yaratish kerakligini aniq yozish. (c) `GMAIL_SETUP.md:14` va `filters.py` docstring "HECH QACHON" deydi - evristik filtr ekanini va P34-H1 ni hisobga olib "kalit so'z/naqsh asosida, kafolat emas" deb yumshatish. Egalar: solution-architect (SECURITY.md), integrations-engineer-gmail (GMAIL_SETUP).
+
+### Info
+- **P34-I1.** `oauth.py:187`: refresh'da har qanday 400/401 (masalan `invalid_client` - secret o'chirilgan) `ReauthRequired` -> egasi "qayta ulang" ko'radi, lekin muammo client'da. Xavfsiz tomon; xabarda `error` kodini ham ko'rsatish mumkin.
+- **P34-I2.** `exchange_code` `send_with_retry` orqali 5xx/timeout'da qayta yuboriladi; kod bir martalik, ikkinchi urinish `invalid_grant` beradi (birinchisi muvaffaqiyatli bo'lgan bo'lsa token yetim qoladi). Ta'sir yo'q darajada.
+- **P34-I3.** `cli.py:216-221`: loopback serverga birinchi kelgan `GET` natija sifatida olinadi; lokal jarayon oldinroq ulansa oqim `state` xatosi bilan tugaydi (faqat DoS, PKCE+state tufayli kod o'g'irlanmaydi).
+- **P34-I4.** Telegram oqimi: kod+state Telegram bulutidan o'tadi; PKCE verifier va client secret faqat serverda, kod ~10 daqiqa va bir martalik -> xavf past. WIP `app/bot/handlers/gmail.py` xabarni servisdan oldin o'chiradi va o'chira olmasa ogohlantiradi (commit qilingach bot-ux sharhida tekshiriladi).
+- **P34-I5.** `export.py:18` `_STRIP` U+3000, U+2028, U+2060 ni o'z ichiga olmaydi (`'　=1'` prefikssiz). Excel/LibreOffice bunday hujayrani formula deb o'qishi tasdiqlanmagan (# VERIFY); ma'lumot faqat egasining o'zi kiritgan matni. Ixtiyoriy: `unicodedata.category in ("Zs","Zl","Zp","Cf")` bo'yicha lstrip.
+- **P34-I6.** Docker: `secrets/` mount yo'q, `GMAIL_CLIENT_FILE` nisbiy yo'l (`/app/secrets/...`); hozir faqat `GMAIL_CLIENT_ID/SECRET` env (`env_file: .env`) yo'li konteynerda ishlaydi. Fayl yo'li tanlansa: `./secrets:/app/secrets:ro` va `.dockerignore` ga `secrets` (Dockerfile faqat aniq papkalarni COPY qiladi, image'ga tushmaydi). Egasi: devops.
+- **P34-I7.** `APP_ENCRYPTION_KEY` bevosita Fernet kaliti va HMAC hosilalari (kesh tuzi, log hash, `gmail-content-hash-v1`) uchun manba; hosilalar label bilan ajratilgan -> amaliy xavf yo'q.
+- **P34-I8.** Working tree'da commit qilinmagan bot-ux o'zgarishlari bor va 3 ta test qizil (`tests/test_bot_handlers.py`). Bu sharh HEAD (`a5565ac`) bo'yicha; bot-ux commit'i alohida sharhlanadi.
+
+### Uchinchi tomonlar (Faza 3-4 holati)
+| Tomon | Nima ketadi | Nima ketmaydi |
+|---|---|---|
+| LLM provayder | `reminder_parse` (avvalgidek); `finance_parse`: qoidaviy ishonch < 0.8 va raqam bo'lsa, maskalangan moliya matni <=500 (summa ataylab ketadi); `email_classify_summarize` (`GMAIL_LLM_ENABLED=true`): xom `From` (ism+manzil) <=200, URL'siz subject <=300, URL'siz snippet <=500, batch <=10, `mask_value` | Sezgir deb topilgan xatlar (P34-H1 FN'lari bundan mustasno!), email tanasi, token, user/telegram ID |
+| Google (OAuth, Gmail API) | OAuth: client_id/secret, code, verifier, refresh token (refresh/revoke); Gmail: `profile`, `messages.list q=newer_than:Nd`, `history.list`, `messages.get format=metadata` (+`full` faqat `read_body`), `User-Agent: yordamchim-bot/1.0` | Bizning DB ma'lumotlari |
+| Telegram | Muhim xat bildirishnomalari (display-name, subject <=150, xulosa <=200), 08:00 digest, holat (maskalangan email `na***@`), reauth alerti; moliya alert/hisobot matni (summalar), diagramma PNG, CSV eksport (egasiga) | Sezgir xat mazmuni (faqat soni), tokenlar |
+| Backup (age) | `gmail_accounts.token_encrypted` (Fernet), `email_items` (metadata+xulosa), moliya jadvallari | Ochiq token |
+
+### # VERIFY
+- Real o'zbek bank xatlari (Kapitalbank, Uzum, Anor, Hamkor, Humo/Uzcard xabarnomalari) jo'natuvchi domenlari va matn shakllari: egasidan anonimlashtirilgan namuna -> P34-H1 golden set.
+- Telegram Bot API avtomatik URL/mention entity aniqlashi plain text'da (P34-M2) - rasmiy hujjat bo'yicha tekshirilsin.
+- Excel/LibreOffice'da U+3000/U+2028 bilan boshlangan `=` hujayra (P34-I5).
+- Gmail `format=metadata` da `Authentication-Results` tartibi (birinchisi `mx.google.com` mi) (P34-L3).
+- Integrations handoff'idagi # VERIFY 1-6 o'z kuchida (haqiqiy Google bilan sinalmagan).
+
+### Egalar
+- P34-H1, P34-M1, P34-M2, P34-L1, L2, L3, L5, L7: integrations-engineer-gmail. P34-M3: integrations-engineer-gmail + bot-ux-engineer.
+- P34-L4: integrations-engineer-gmail + backend-core + devops (RUNBOOK). P34-L6: backend-core-engineer. P34-L8: integrations-engineer-gmail + backend-core.
+- P34-L9(a): solution-architect; (b)(c): integrations-engineer-gmail. P34-I6: devops-engineer.
+- Qayta sharh: P34-H1 tuzatilgach (golden set bilan) - Faza 3-4 shundan keyin tasdiqlanadi.

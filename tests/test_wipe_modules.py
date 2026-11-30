@@ -71,8 +71,10 @@ async def test_full_wipe_removes_each_module_keeps_system(
     reg = build_wipe_registry(
         session_factory, notes=notes, llm_cache=store, report_settings=rs, jobs=jobs
     )
+    # gmail=None (GMAIL_ENABLED=false) bo'lsa ham email_items wipe repository orqali ro'yxatda.
     assert reg.names == [
-        "llm_cache", "notes", "pending_actions", "reminders", "reports", "scheduled_jobs",
+        "finance", "gmail", "llm_cache", "notes", "pending_actions", "reminders", "reports",
+        "scheduled_jobs",
     ]  # fmt: skip
     rep = await reg.wipe(ctx.user_id)
     assert rep.ok

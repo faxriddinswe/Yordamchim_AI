@@ -8,6 +8,7 @@ from app.core.alerts import OwnerNotifier
 from app.core.clock import Clock
 from app.core.config import Settings
 from app.core.context import UserContext
+from app.core.logging import register_secrets
 from app.llm.client import LLMClient
 from app.modules.gmail.config import GmailSettings, load_gmail_settings
 from app.modules.gmail.crypto import TokenCipher
@@ -36,11 +37,13 @@ def build_gmail_service(
     key = settings.app_encryption_key.get_secret_value()
     client_id, client_secret = gmail_settings.client_credentials()  # ConfigError (fail-fast)
     transport = AiohttpTransport()
+    # P34-L5: Gmail client secret va eski kalitlar log redaction'ga (core ularni bilmaydi)
+    register_secrets([client_secret, *gmail_settings.old_encryption_keys()])
     return GmailService(
         gmail_settings,
         session_factory,
         clock,
-        TokenCipher(key),
+        TokenCipher(key, gmail_settings.old_encryption_keys()),
         OAuthClient(transport, client_id, client_secret, clock),
         transport=transport,
         llm=llm,
@@ -76,4 +79,5 @@ async def attach_gmail(
     await ensure_gmail_jobs(jobs, clock, ctx, gs.sync_interval_seconds)
     builder.register(ImportantEmailsSection(service))
     maintenance.register("gmail_items", service.purge_expired)
+    await service.rotate_token_keys(ctx.user_id)  # P34-L4: eski kalit -> joriy kalit
     return service

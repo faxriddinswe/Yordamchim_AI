@@ -100,3 +100,14 @@ Haqiqiy Google client yo'q: hammasi fake Gmail klienti bilan sinalgan; haqiqiy c
 | yarl/aiohttp `params` ro'yxat qiymati (`labelIds=[INBOX]`) | yarl bilan sinalgan; haqiqiy Gmail bilan emas |
 | Kvota | rasmiy: messages.get 20 birlik (metadata), list 5, history 2, profile 1; 6000 birlik/daq (user/loyiha). Limiter 4500/daq |
 | LLM kesh retention (30 kun) email xulosalari uchun | o'zgarmadi; `llm_cache` kirishi maskalangan snippet'ni xesh sifatida saqlaydi (matn emas), `response` xulosa. Egasi qarori |
+
+## H. bot-ux: moliya/Gmail handlerlari (2026-11-30)
+- # VERIFY: `message.delete()` private chatda `/gmail code` xabarini real Telegram'da o'chirishi.
+- # VERIFY: `answer_photo` (BufferedInputFile) va `answer_document` real Telegram'da; birinchi diagramma 1-2 s.
+- Savol (egasi): erkin matn "summa + kalit so'z" avtomatik moliyaga yoziladi (ishonch >= 0.8). Vaqt ishorasi bo'lsa so'raladi. Qoida: docs/handoff/bot-ux-engineer.md "Yo'naltirish qoidasi".
+
+## I. integrations-engineer-gmail: Faza 3-4 xavfsizlik tuzatishlari (2026-11-30)
+- # VERIFY: `Authentication-Results` shakli va authserv-id `mx.google.com` (jo'natuvchi autentifikatsiyasi `auth_pass`, P34-L3/M3). Noto'g'ri bo'lsa hamma muhim xat push'siz.
+- # VERIFY: `POST /revoke` eski refresh token yangi tokenni ham bekor qiladimi (P34-L7; `GMAIL_REVOKE_OLD_ON_RECONNECT` standart o'chiq).
+- # VERIFY: yangi qo'shilgan standart bank domenlari (octobank.uz va h.k.) egasining real xatlaridan tasdiqlansin.
+- Savol (backend-core): `app/wiring.py` da `register_repository_wipe` har doim chaqirilsinmi (P34-L8a)? Tavsiya: ha.

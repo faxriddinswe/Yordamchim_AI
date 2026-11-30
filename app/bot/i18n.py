@@ -27,6 +27,17 @@ UZ: Final[dict[str, str]] = {
     "cmd.morning": "Ertalabki hisobot: /morning 08:00 | on | off",
     "cmd.evening": "Kechki hisobot: /evening 20:00 | on | off",
     "cmd.wipe": "Ma'lumotlarni o'chirish: /wipe modul | all",
+    "cmd.fin": "Oxirgi kirim-chiqimlar: /fin [week|month]",
+    "cmd.expenses": "Chiqimlar ro'yxati: /expenses [week|month]",
+    "cmd.income": "Kirimlar ro'yxati: /income [week|month]",
+    "cmd.editentry": "Yozuvni tahrirlash: /editentry id summa|kategoriya|izoh qiymat",
+    "cmd.delentry": "Yozuvni o'chirish: /delentry id",
+    "cmd.categories": "Kategoriyalar: /categories [add|rename|archive|restore]",
+    "cmd.budget": "Oylik limit: /budget kategoriya summa",
+    "cmd.budgets": "Byudjetlar holati",
+    "cmd.report": "Moliya hisoboti: /report week|month",
+    "cmd.export": "Moliya yozuvlarini CSV qilib yuborish",
+    "cmd.gmail": "Gmail: /gmail connect|status|digest|sync|disconnect",
     # /start, /help
     "start.text": (
         "Salom! Men Yordamchim: shaxsiy yordamchi botingizman.\n"
@@ -35,7 +46,8 @@ UZ: Final[dict[str, str]] = {
     "help.title": "Mavjud buyruqlar:",
     "help.line": "/{name}: {description}",
     "help.footer": (
-        'Oddiy matn yozsangiz ham bo\'ladi: "ertaga 10da dars" (eslatma), "Saqla: matn" (qayd).'
+        'Oddiy matn yozsangiz ham bo\'ladi: "ertaga 10da dars" (eslatma), '
+        '"taksi 25000" yoki "maosh 5 mln" (moliya), "Saqla: matn" (qayd).'
     ),
     # /health
     "health.ok": "Hammasi joyida.",
@@ -133,9 +145,11 @@ UZ: Final[dict[str, str]] = {
     "wipe.unknown": "Noma'lum modul. Mavjud: {modules}",
     "wipe.warn": (
         "DIQQAT: {modules} ma'lumotlari QAYTARIB BO'LMAS tarzda o'chiriladi. "
-        "Oxirgi 24 soatgacha ma'lumot backupda yo'q bo'lishi mumkin; wipe qilingan ma'lumot "
-        "shifrlangan backuplarda 8 haftagacha qoladi. Davom etasizmi?"
+        "Oxirgi backup: {last}. Undan keyingi (eng ko'pi {hours} soatgacha) ma'lumot "
+        "backupda yo'q bo'lishi mumkin; wipe qilingan ma'lumot shifrlangan backuplarda "
+        "8 haftagacha qoladi. Davom etasizmi?"
     ),
+    "wipe.last_unknown": "noma'lum",
     "wipe.code_ask": "Tasdiqlash uchun 5 daqiqa ichida shu xabarni yuboring:\nWIPE {code}",
     "wipe.code_invalid": "Kod noto'g'ri yoki eskirgan. Hech narsa o'chirilmadi.",
     "wipe.backup_failed": (
@@ -145,6 +159,85 @@ UZ: Final[dict[str, str]] = {
     "wipe.done": "O'chirish yakunlandi:",
     "wipe.line_ok": "- {name}: {count} ta",
     "wipe.line_fail": "- {name}: XATO (o'chirilmadi)",
+    # Moliya
+    "fin.not_understood": "Summani aniqlay olmadim. Masalan: taksi 25000 yoki maosh 5 mln.",
+    "fin.recorded": "Yozildi: {line}",
+    "fin.duplicate": "Bu xabar allaqachon yozilgan: {line}",
+    "fin.confirm_ask": "{kind}: {amount} - {category}\nTo'g'rimi?",
+    "fin.kind_expense": "Chiqim",
+    "fin.kind_income": "Kirim",
+    "fin.uncategorized": "kategoriyasiz",
+    "fin.edit_prompt": "Yozuvni to'liq qayta yozing, masalan: taksi 25000.",
+    "fin.list_empty": "Yozuvlar yo'q.",
+    "fin.list_title": "Oxirgi yozuvlar ({shown}/{total}):",
+    "fin.list_hint": "Tahrirlash: /editentry id summa 30k. O'chirish: /delentry id.",
+    "fin.usage_list": "Foydalanish: {cmd} [week|month]",
+    "fin.edit_usage": ("Foydalanish: /editentry <id> summa 30k | kategoriya <nom> | izoh <matn>"),
+    "fin.edited": "Yangilandi: {line}",
+    "fin.not_found": "Yozuv topilmadi.",
+    "fin.bad_amount": "Summa noto'g'ri. Masalan: 30k, 5 mln, 45 ming.",
+    "fin.del_usage": "Foydalanish: /delentry <id>",
+    "fin.del_ask": "Yozuv #{id} o'chirilsinmi?",
+    "fin.deleted": "Yozuv o'chirildi.",
+    "fin.cat_not_found": "Kategoriya topilmadi. Ro'yxat: /categories",
+    "fin.cat_title": "Kategoriyalar:",
+    "fin.cat_line": "#{id} {name} ({kind}){state}",
+    "fin.cat_archived": " [arxiv]",
+    "fin.cat_hint": (
+        "/categories add <nom> [kirim] | rename <id> <nom> | archive <id> | restore <id>"
+    ),
+    "fin.cat_added": "Kategoriya qo'shildi: #{id} {name}.",
+    "fin.cat_renamed": "Kategoriya nomi o'zgardi: #{id} {name}.",
+    "fin.cat_archived_ok": "Kategoriya arxivlandi: {name}.",
+    "fin.cat_restored": "Kategoriya tiklandi: {name}.",
+    "fin.cat_exists": "Bunday kategoriya allaqachon bor.",
+    "fin.cat_protected": "Bu kategoriyani arxivlab bo'lmaydi.",
+    "fin.budget_usage": (
+        "Foydalanish: /budget <kategoriya|umumiy> <summa> yoki /budget remove <kategoriya|umumiy>"
+    ),
+    "fin.budget_set": "Oylik limit: {line}",
+    "fin.budget_removed": "Limit o'chirildi.",
+    "fin.budget_none": "Limit yo'q. Qo'yish: /budget <kategoriya|umumiy> <summa>",
+    "fin.budgets_title": "Oylik limitlar:",
+    "fin.report_usage": "Foydalanish: /report week yoki /report month",
+    "fin.report_empty": "Bu davrda yozuvlar yo'q.",
+    "fin.export_empty": "Eksport qilish uchun yozuvlar yo'q.",
+    "fin.export_caption": "Moliya yozuvlari (CSV).",
+    "fin.invalid": "Qiymat noto'g'ri. Tekshirib, qayta yuboring.",
+    # Matn yo'naltirish (moliya yoki eslatma)
+    "route.ask": "Bu xarajatmi yoki eslatma?",
+    "route.btn_finance": "Xarajat",
+    "route.btn_reminder": "Eslatma",
+    # Gmail
+    "gmail.not_configured": (
+        "Gmail sozlanmagan (GMAIL_ENABLED=false). Sozlash: docs/GMAIL_SETUP.md."
+    ),
+    "gmail.usage": (
+        "Foydalanish: /gmail connect | code <manzil> | status | digest | sync | disconnect"
+    ),
+    "gmail.code_usage": "Foydalanish: /gmail code <brauzerdagi to'liq manzil>",
+    "gmail.code_deleted": "Kod xabari chatdan o'chirildi.",
+    "gmail.code_delete_failed": (
+        "OGOHLANTIRISH: kod xabarini o'chira olmadim. Uni o'zingiz chatdan darhol o'chiring."
+    ),
+    "gmail.connected": "Gmail ulandi.",
+    "gmail.oauth_failed": "Ulash muvaffaqiyatsiz ({code}). /gmail connect bilan qayta urining.",
+    "gmail.digest_title": "Oxirgi 24 soat (Gmail):",
+    "gmail.digest_important": "Muhim:",
+    "gmail.digest_other": "Boshqa:",
+    "gmail.digest_empty": "Yangi muhim xat yo'q.",
+    "gmail.digest_hidden": "({count} ta bank/xavfsizlik xati ko'rsatilmadi)",
+    "gmail.digest_reauth": "Gmail qayta ulanishi kerak: /gmail connect",
+    "gmail.sync_none": "Sinxronlash mumkin emas: Gmail ulanmagan yoki qayta ulash kerak.",
+    "gmail.sync_done": (
+        "Sinxronlandi: yangi {new}, muhim {important}, "
+        "bank/xavfsizlik (ko'rsatilmaydi) {sensitive}."
+    ),
+    "gmail.disconnect_ask": (
+        "Gmail ulanishi uziladi: token o'chadi va Google'da bekor qilinadi. Davom etasizmi?"
+    ),
+    "gmail.disconnected": "Gmail uzildi.",
+    "gmail.not_connected": "Gmail ulanmagan.",
     # Xatolar
     "error.generic": "Kutilmagan xatolik yuz berdi. Keyinroq qayta urinib ko'ring.",
     "error.validation": "Kiritilgan ma'lumot noto'g'ri. Tekshirib, qayta yuboring.",

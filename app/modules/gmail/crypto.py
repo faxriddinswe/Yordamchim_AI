@@ -18,6 +18,7 @@ from app.modules.gmail.errors import GmailError
 class TokenCipher:
     def __init__(self, key: str, extra_keys: Iterable[str] = ()) -> None:
         keys = [key, *extra_keys]
+        self._primary = Fernet(key.encode("ascii"))
         self._fernet = MultiFernet([Fernet(k.encode("ascii")) for k in keys])
 
     def encrypt_json(self, data: dict[str, Any]) -> str:
@@ -36,6 +37,14 @@ class TokenCipher:
         if not isinstance(data, dict):
             raise GmailError("token tuzilmasi noto'g'ri", code="gmail_token_undecryptable")
         return data
+
+    def needs_rotation(self, token: str) -> bool:
+        """True: birinchi (joriy) kalit bilan ochilmaydi (eski kalit bilan shifrlangan)."""
+        try:
+            self._primary.decrypt(token.encode("ascii"))
+        except InvalidToken:
+            return True
+        return False
 
     def rotate(self, token: str) -> str:
         """Eski kalit bilan shifrlangan tokenni birinchi kalitga qayta shifrlaydi."""

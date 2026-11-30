@@ -10,7 +10,16 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, PkType
@@ -77,4 +86,8 @@ class EmailItem(Base):
     # HMAC-SHA256(kalit, sender|subject|snippet): dublikat/kesh uchun; kontentni tiklab bo'lmaydi
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     notified_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    # Authentication-Results: From domeniga mos dmarc/dkim/spf pass (P34-M3); False = push yo'q
+    auth_pass: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     created_at: Mapped[datetime] = mapped_column(nullable=False)

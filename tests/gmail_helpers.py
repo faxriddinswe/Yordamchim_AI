@@ -32,6 +32,7 @@ def meta(
     labels: Sequence[str] = ("INBOX",),
     list_unsubscribe: bool = False,
     bulk: bool = False,
+    auth_pass: bool = True,
     now: datetime = T0,
 ) -> EmailMeta:
     return EmailMeta(
@@ -44,6 +45,7 @@ def meta(
         labels=frozenset(labels),
         list_unsubscribe=list_unsubscribe,
         bulk=bulk,
+        auth_pass=auth_pass,
     )
 
 

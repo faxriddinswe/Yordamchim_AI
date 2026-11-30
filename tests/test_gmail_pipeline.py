@@ -557,7 +557,7 @@ async def test_digest_section(rig: Rig) -> None:
     sec = await ImportantEmailsSection(rig.service).build(ReportContext.build(ctx, "morning", T0))
     assert sec is not None and sec.title == "Muhim xatlar:"
     joined = "\n".join(sec.lines)
-    assert "Ali: Interview taklifi" in joined and "Boshqa xatlar" in joined
+    assert "Ali (x[.]uz): Interview taklifi" in joined and "Boshqa xatlar" in joined
     assert sec.footer is not None and "1 ta bank/xavfsizlik" in sec.footer
     assert "Kod: 1234" not in joined + (sec.footer or "")
     assert ImportantEmailsSection.kinds == {"morning"}

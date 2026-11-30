@@ -9,7 +9,7 @@ from aiogram.types import CallbackQuery, Message
 from app.bot.i18n import t
 from app.bot.keyboards.confirm import ConfirmCb, OwnerBoundFilter
 from app.bot.services.confirmations import ConfirmationService
-from app.bot.states import REMINDER_EDIT_STATE, ReminderEdit
+from app.bot.states import FINANCE_EDIT_STATE, REMINDER_EDIT_STATE, FinanceEdit, ReminderEdit
 from app.core.context import UserContext
 
 
@@ -24,6 +24,8 @@ async def on_confirm(
     await query.answer()
     if reply.await_state == REMINDER_EDIT_STATE:
         await state.set_state(ReminderEdit.waiting)
+    elif reply.await_state == FINANCE_EDIT_STATE:
+        await state.set_state(FinanceEdit.waiting)
     if isinstance(query.message, Message):
         await query.message.edit_text(reply.text, reply_markup=reply.markup)
 

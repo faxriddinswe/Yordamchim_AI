@@ -19,7 +19,17 @@ from app.core.health import HealthService
 from app.core.wipe import Clearable, WipeRegistry, register_core_wipe
 from app.llm import purge_expired_llm_cache
 from app.llm.client import DisabledLLM, LLMClient
+from app.modules.finance.api import (
+    FinanceReportRunner,
+    FinanceService,
+    TodayBudgetSection,
+    YesterdaySpendSection,
+    ensure_finance_jobs,
+    register_finance_jobs,
+)
+from app.modules.finance.api import register_wipe as register_finance_wipe
 from app.modules.gmail.service import GmailService
+from app.modules.gmail.wipe import register_repository_wipe as register_gmail_repository_wipe
 from app.modules.gmail.wipe import register_wipe as register_gmail_wipe
 from app.modules.gmail.wiring import attach_gmail
 from app.modules.notes.service import NotesService
@@ -65,16 +75,21 @@ def build_wipe_registry(
     gmail: GmailService | None = None,
 ) -> WipeRegistry:
     """`/wipe` registry'sining YAGONA yig'ilish joyi. Nomlar: notes, reminders, reports,
-    scheduled_jobs, pending_actions, llm_cache. Yangi modul shu yerga bitta qator qo'shadi."""
+    scheduled_jobs, pending_actions, llm_cache, finance (+ gmail, GMAIL_ENABLED bo'lsa).
+    Yangi modul shu yerga bitta qator qo'shadi."""
     registry = WipeRegistry()
     registry.configure_audit(session_factory, clock)
     notes.register_wipe(registry)
     register_reminders_wipe(registry, session_factory)
     register_reports_wipe(registry, report_settings)
     register_scheduler_wipe(registry, jobs)
+    register_finance_wipe(registry, session_factory)
     register_core_wipe(registry, session_factory, llm_cache)
     if gmail is not None:
         register_gmail_wipe(registry, gmail)  # faqat email_items + sinx; token alohida (disconnect)
+    else:
+        # GMAIL_ENABLED=false bo'lsa ham eski email_items qoldig'i /wipe bilan tozalansin.
+        register_gmail_repository_wipe(registry, session_factory)
     return registry
 
 
@@ -89,6 +104,7 @@ class SchedulerRuntime:
     report_builder: ReportBuilder
     maintenance: Maintenance
     fetcher: AiohttpJsonFetcher
+    finance: FinanceService
     gmail: GmailService | None = None
 
     async def stop(self) -> None:
@@ -163,8 +179,16 @@ async def start_scheduler(
     builder.register(TodayRemindersSection(reminders))
     builder.register(UnfinishedRemindersSection(reminders))
     builder.register(TomorrowRemindersSection(reminders))
+    # --- moliya (Faza 3): bo'limlar, haftalik/oylik hisobot, retention ---
+    finance = FinanceService(
+        session_factory, clock, None if isinstance(llm, DisabledLLM) else llm, notifier
+    )
+    builder.register(YesterdaySpendSection(finance))
+    builder.register(TodayBudgetSection(finance))
     register_report_jobs(registry, ReportRunner(session_factory, clock, builder, notifier))
     await report_settings.ensure_jobs(ctx)
+    register_finance_jobs(registry, FinanceReportRunner(session_factory, clock, finance, notifier))
+    await ensure_finance_jobs(scheduler.repo, clock, ctx)
 
     # --- retention ---
     maintenance = Maintenance()
@@ -187,6 +211,7 @@ async def start_scheduler(
 
     maintenance.register("llm_cache", llm_cache)
     maintenance.register("reminders", old_reminders)
+    maintenance.register("finance_deleted", finance.purge_deleted)  # soft-delete 30 kundan keyin
     register_maintenance_job(registry, maintenance)
     await ensure_maintenance_job(scheduler.repo, clock, ctx)
 
@@ -220,5 +245,6 @@ async def start_scheduler(
         builder,
         maintenance,
         fetcher,
+        finance,
         gmail,
     )

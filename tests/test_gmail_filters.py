@@ -157,7 +157,8 @@ def test_allow_list_configurable() -> None:
 def test_custom_sensitive_senders() -> None:
     sf = SensitiveFilter(settings(sensitive_senders="mybank.example"))
     assert sf.check(meta("1", sender="a@mybank.example")).sensitive
-    assert not sf.check(meta("2", sender="a@humocard.uz", subject="x", snippet="y")).sensitive
+    # qo'shimcha ro'yxat standartni ALMASHTIRMAYDI (P34-M1)
+    assert sf.check(meta("2", sender="a@humocard.uz", subject="x", snippet="y")).sensitive
 
 
 def test_injection_text_is_not_sensitive_by_itself() -> None:

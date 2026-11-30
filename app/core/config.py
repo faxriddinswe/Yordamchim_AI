@@ -73,6 +73,15 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _check_prod_backup(self) -> Settings:
+        if self.app_env == "prod" and not self.backup_required_for_wipe:
+            raise ValueError(
+                "APP_ENV=prod bo'lganda BACKUP_REQUIRED_FOR_WIPE=false taqiqlangan "
+                "(/wipe oldidan backup yangiligi tekshiruvi majburiy)"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _check_llm(self) -> Settings:
         if self.llm_provider is not None:
             key = getattr(self, f"{self.llm_provider}_api_key")

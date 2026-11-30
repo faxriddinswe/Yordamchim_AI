@@ -13,6 +13,11 @@ _INVISIBLE = dict.fromkeys(
 )
 _APOS = dict.fromkeys(map(ord, "'`ʻʼ‘’′´ʹ"), None)
 _URL_RE = re.compile(r"(?i)\b(?:https?://|www\.)\S+")
+# Yalang'och domen (evil.com/login, xn--abc.com), t.me/..., @username: Telegram ularni avtomatik
+# havolaga aylantiradi (P34-M2). TLD: kamida 2 harf (Unicode ham).
+_BARE_DOMAIN_RE = re.compile(r"(?i)(?<![\w@])(?:[\w-]+\.)+[^\W\d_]{2,24}(?![\w-])(?:/\S*)?")
+_TME_RE = re.compile(r"(?i)\b(?:t|telegram)\.me/\S*")
+_MENTION_RE = re.compile(r"(?<![\w@])@\w{3,32}")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]+")
 
@@ -41,9 +46,14 @@ def normalize(text: str) -> str:
 
 
 def strip_urls(text: str) -> str:
-    """URL va email manzillarni olib tashlaydi (summary/snippet: I-2, injection/PII)."""
-    t = _URL_RE.sub(" ", text)
+    """URL, email, yalang'och domen, t.me va @user ni olib tashlaydi (summary/snippet: I-2/M2,
+    injection/PII). Avval NFKC: to'liq kenglikdagi `ｈｔｔｐｓ://` ham tutiladi."""
+    t = unicodedata.normalize("NFKC", text).translate(_INVISIBLE)
+    t = _URL_RE.sub(" ", t)
+    t = _TME_RE.sub(" ", t)
     t = _EMAIL_RE.sub(" ", t)
+    t = _BARE_DOMAIN_RE.sub(" ", t)
+    t = _MENTION_RE.sub(" ", t)
     return re.sub(r"\s+", " ", t).strip()
 
 

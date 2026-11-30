@@ -34,6 +34,7 @@ from app.modules.gmail.http import (
     is_retryable,
     send_with_retry,
 )
+from app.modules.gmail.text import domain_of, parse_sender
 from app.modules.gmail.types import EmailMeta, HistoryPage, MessagePage, Profile
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -125,27 +126,77 @@ def _clean(value: str, limit: int) -> str:
     return re.sub(r"[\x00-\x20\x7f]+", " ", value).strip()[:limit]
 
 
+TRUSTED_AUTHSERV = "mx.google.com"  # VERIFY: Gmail Authentication-Results authserv-id (haqiqiy xat)
+_AUTH_TAG = re.compile(r"(?i)\b(dmarc|dkim|spf)=(\w+)([^;]*)")
+
+
+def _aligned(a: str, b: str) -> bool:
+    """Relaxed alignment: domenlar teng yoki biri ikkinchisining sub-domeni."""
+    a, b = a.strip().lower().rstrip(">"), b.strip().lower().rstrip(">")
+    return bool(a) and bool(b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
+
+
+def auth_aligned(auth_headers: list[str], sender: str) -> bool:
+    """Jo'natuvchi autentifikatsiyasi: FAQAT Gmail'ning o'z (`mx.google.com`) natijasi va
+    From domeniga MOS: `dmarc=pass header.from=<From>` yoki `dkim=pass header.d=<From>` yoki
+    `spf=pass smtp.mailfrom=<From>`. Hujumchining o'z domenidagi `dkim=pass` From bilan mos
+    kelmasa hisobga olinmaydi (P34-L3)."""
+    _, addr = parse_sender(sender)
+    if not addr:
+        return False
+    from_dom = domain_of(addr)
+    for value in auth_headers:
+        authserv = value.split(";", 1)[0].strip().lower().split()[0] if value.strip() else ""
+        if authserv != TRUSTED_AUTHSERV:
+            continue
+        for m in _AUTH_TAG.finditer(value):
+            kind, result, rest = m.group(1).lower(), m.group(2).lower(), m.group(3)
+            if result != "pass":
+                continue
+            prop = {"dmarc": "header.from", "dkim": "header.d", "spf": "smtp.mailfrom"}[kind]
+            pm = re.search(rf"(?i){re.escape(prop)}=\"?([^\s;\"]+)", rest)
+            if pm is None:
+                continue
+            dom = pm.group(1).rpartition("@")[2]
+            if _aligned(dom, from_dom):
+                return True
+    return False
+
+
+_MSG_ID_RE = re.compile(r"^[0-9a-f]{1,32}$")
+
+
+def _safe_id(message_id: str) -> str:
+    if not _MSG_ID_RE.match(message_id):
+        raise GmailApiError("noto'g'ri message_id")
+    return message_id
+
+
 def parse_metadata(data: dict[str, Any]) -> EmailMeta | None:
     mid = data.get("id")
     if not isinstance(mid, str):
         return None
     headers: dict[str, str] = {}
+    auth_headers: list[str] = []
     payload = data.get("payload")
     if isinstance(payload, dict):
         for h in payload.get("headers", []) or []:
             if isinstance(h, dict) and isinstance(h.get("name"), str):
-                headers.setdefault(h["name"].lower(), str(h.get("value", "")))
+                name = h["name"].lower()
+                headers.setdefault(name, str(h.get("value", "")))
+                if name == "authentication-results":
+                    auth_headers.append(str(h.get("value", "")))
     try:
         ts = int(data.get("internalDate", 0)) / 1000
         received = datetime.fromtimestamp(ts, UTC)
     except (TypeError, ValueError, OverflowError, OSError):
         received = datetime.fromtimestamp(0, UTC)
-    auth = headers.get("authentication-results", "").lower()
+    sender = _clean(_decode_header(headers.get("from", "")), 200)
     labels = data.get("labelIds")
     return EmailMeta(
         message_id=mid,
         thread_id=data.get("threadId") if isinstance(data.get("threadId"), str) else None,
-        sender=_clean(_decode_header(headers.get("from", "")), 200),
+        sender=sender,
         subject=_clean(_decode_header(headers.get("subject", "")), 300),
         snippet=_clean(str(data.get("snippet", "")), 500),
         received_at=received,
@@ -155,7 +206,7 @@ def parse_metadata(data: dict[str, Any]) -> EmailMeta | None:
         list_unsubscribe="list-unsubscribe" in headers,
         list_id="list-id" in headers,
         bulk=headers.get("precedence", "").strip().lower() in {"bulk", "list", "junk"},
-        auth_pass=("dkim=pass" in auth or "spf=pass" in auth),
+        auth_pass=auth_aligned(auth_headers, sender),
     )
 
 
@@ -292,7 +343,7 @@ class HttpGmailClient:
 
     async def get_metadata(self, message_id: str) -> EmailMeta | None:
         resp = await self._get(
-            f"messages/{message_id}",
+            f"messages/{_safe_id(message_id)}",
             {"format": "metadata", "metadataHeaders": list(META_HEADERS)},
             COST_GET_META,
             allow_404=True,
@@ -303,7 +354,7 @@ class HttpGmailClient:
 
     async def get_text(self, message_id: str) -> str | None:
         resp = await self._get(
-            f"messages/{message_id}", {"format": "full"}, COST_GET_FULL, allow_404=True
+            f"messages/{_safe_id(message_id)}", {"format": "full"}, COST_GET_FULL, allow_404=True
         )
         if resp.status == 404:
             return None

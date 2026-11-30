@@ -10,8 +10,11 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.db import session_scope
+from app.core.models import LlmCache
 from app.core.repositories import dialect_insert
 from app.modules.gmail.models import EmailItem, GmailState
+
+EMAIL_TASK = "email_classify_summarize"
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,7 +32,7 @@ class NewEmailItem:
     tag: str | None
     content_hash: str | None
     notified_at: datetime | None = None
-    auth_pass: bool = False  # DBga yozilmaydi: faqat hodisa uchun
+    auth_pass: bool = False
     labels: frozenset[str] = frozenset()  # DBga yozilmaydi
 
 
@@ -92,6 +95,7 @@ class EmailRepository:
                         tag=it.tag,
                         content_hash=it.content_hash,
                         notified_at=it.notified_at,
+                        auth_pass=it.auth_pass,
                         created_at=now,
                     )
                     .on_conflict_do_nothing(index_elements=["user_id", "gmail_message_id"])
@@ -216,6 +220,16 @@ class EmailRepository:
         async with session_scope(self._factory) as s:
             res = await s.execute(delete(EmailItem).where(EmailItem.user_id == user_id))
             return int(res.rowcount or 0)  # type: ignore[attr-defined]
+
+    async def wipe(self, user_id: int) -> int:
+        """`/wipe gmail`: email_items + sinx metama'lumoti (kursor qoladi) + LLM keshidagi
+        `email_classify_summarize` xulosalari (kesh user-scoped emas: butun vazifa keshi).
+        Token QOLADI (disconnect alohida)."""
+        n = await self.delete_items(user_id)
+        await self.reset_state_keep_cursor(user_id)
+        async with session_scope(self._factory) as s:
+            await s.execute(delete(LlmCache).where(LlmCache.task == EMAIL_TASK))
+        return n
 
     # --- gmail_state ---
 

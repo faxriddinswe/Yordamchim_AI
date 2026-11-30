@@ -62,6 +62,8 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         r"\1=" + REDACTED,
     ),
+    # OAuth redirect: ?code=4/0A...&state=... (Gmail ulash; code/state bir martalik, lekin sir)
+    (re.compile(r"(?i)([?&](?:code|state)=)[^&\s]+"), r"\1" + REDACTED),
     # sk-... uslubidagi API kalitlar
     # (sk-ant-..., sk-proj-..., sk-...)
     (re.compile(r"(?<![A-Za-z0-9])(?:sk|pk)-[A-Za-z0-9_-]{16,}"), REDACTED),

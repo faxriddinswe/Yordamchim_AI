@@ -34,6 +34,7 @@ from app.modules.gmail.client import ClientFactory, HttpGmailClient
 from app.modules.gmail.config import GmailSettings
 from app.modules.gmail.crypto import TokenCipher
 from app.modules.gmail.errors import (
+    GmailError,
     NotConnected,
     OAuthFlowError,
     ReauthRequired,
@@ -58,6 +59,7 @@ REDIRECT_URI = "http://127.0.0.1:8765"  # Telegram oqimi: sahifa ochilmaydi, man
 CONNECT_TTL = timedelta(minutes=10)
 NOTIFY_WINDOW = timedelta(hours=24)
 DIGEST_WINDOW = timedelta(hours=24)
+READ_BODY_LIMIT = 5000
 
 EmailHook = Callable[[EmailEvent], Awaitable[None]]
 
@@ -88,6 +90,7 @@ class DigestItem:
     category: str
     tag: str | None
     received_at: datetime
+    auth_pass: bool = False  # False: 'tasdiqlanmagan jo'natuvchi' belgisi
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +123,7 @@ def _view(row: EmailItem) -> DigestItem:
         row.category,
         row.tag,
         row.received_at,
+        row.auth_pass,
     )
 
 
@@ -219,6 +223,7 @@ class GmailService:
                 "gmail_profile_failed",
                 extra={"event": "gmail.profile_fail", "error_type": type(exc).__name__},
             )
+        await self._revoke_previous(ctx.user_id, ts.refresh_token)
         await self._accounts.save_connected(
             ctx.user_id,
             email_masked=mask_email(email) if email else None,
@@ -227,6 +232,40 @@ class GmailService:
         )
         log.info("gmail_connected", extra={"event": "gmail.connected"})
         return await self.status(ctx)
+
+    async def _revoke_previous(self, user_id: int, new_refresh: str | None) -> None:
+        """Qayta ulashda eski refresh tokenni Google'da bekor qiladi (best-effort, P34-L7)."""
+        if not self._s.revoke_old_on_reconnect:
+            return
+        try:
+            if await self._accounts.get(user_id) is None:
+                return
+            old = await self._token_manager(user_id).refresh_token_value()
+            if old != new_refresh:
+                await self._oauth.revoke(old)
+        except Exception as exc:  # eski token yo'q/ochilmaydi: ulanish baribir davom etadi
+            log.warning(
+                "gmail_old_revoke_failed",
+                extra={"event": "gmail.old_revoke_fail", "error_type": type(exc).__name__},
+            )
+
+    async def rotate_token_keys(self, user_id: int) -> bool:
+        """Eski kalit bilan shifrlangan tokenni joriy kalitga qayta shifrlaydi (ishga tushganda).
+        Shifrni umuman ochib bo'lmasa -> `reauth_required` (alert + qayta ulash). True: yozildi.
+        """
+        row = await self._accounts.get(user_id)
+        if row is None:
+            return False
+        try:
+            if not self._cipher.needs_rotation(row.token_encrypted):
+                return False
+            new = self._cipher.rotate(row.token_encrypted)
+        except GmailError:
+            await self._on_reauth(user_id, "undecryptable")
+            return False
+        await self._accounts.update_tokens(user_id, new, row.access_expires_at)
+        log.info("gmail_tokens_rotated", extra={"event": "gmail.rotated"})
+        return True
 
     async def disconnect(self, ctx: UserContext) -> bool:
         """Akkauntni uzish = tokenni o'chirish (Google'da bekor qilishga urinadi). Alohida tasdiq
@@ -299,6 +338,12 @@ class GmailService:
             except (ReauthRequired, NotConnected) as exc:
                 await self._on_reauth(user_id, type(exc).__name__)
                 return None
+            except GmailError as exc:
+                if exc.code == "gmail_token_undecryptable":  # kalit almashgan: qayta ulash (P34-L4)
+                    await self._on_reauth(user_id, "undecryptable")
+                    return None
+                await self._emails.set_error(user_id, exc.code)
+                raise
             except Exception as exc:
                 await self._emails.set_error(user_id, getattr(exc, "code", type(exc).__name__))
                 raise
@@ -436,7 +481,10 @@ class GmailService:
         if meta is None or self._sensitive.check(meta).sensitive:
             return None
         text = await client.get_text(message_id)
-        if text is None or self._sensitive.check_text(text[:5000]).sensitive:
+        if text is None:
+            return None
+        text = text[:READ_BODY_LIMIT]  # tekshirilgan qism = qaytariladigan qism (P34-L1)
+        if self._sensitive.check_text(text).sensitive:
             return None
         return text
 
@@ -452,9 +500,7 @@ class GmailService:
 
     async def wipe_items(self, user_id: int) -> int:
         """`/wipe gmail`: email_items + sinx metama'lumoti (kursor qoladi). Token QOLADI."""
-        n = await self._emails.delete_items(user_id)
-        await self._emails.reset_state_keep_cursor(user_id)
-        return n
+        return await self._emails.wipe(user_id)
 
 
 class _StaticToken:

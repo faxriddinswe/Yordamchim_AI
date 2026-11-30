@@ -10,3 +10,10 @@ class ReminderEdit(StatesGroup):
 
 
 REMINDER_EDIT_STATE = "reminder_edit"
+
+
+class FinanceEdit(StatesGroup):
+    waiting = State()
+
+
+FINANCE_EDIT_STATE = "finance_edit"

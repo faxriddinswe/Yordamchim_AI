@@ -24,8 +24,11 @@ from app.bot.middlewares.owner_only import OwnerOnlyMiddleware, derive_hash_key
 from app.bot.notifications import make_budget_hook
 from app.bot.router import build_feature_routers, build_registry, build_root_router
 from app.bot.services.confirmations import ConfirmationService
+from app.bot.services.finance_flow import FinanceFlow
+from app.bot.services.gmail_flow import GmailFlow
 from app.bot.services.pending import PendingStore
 from app.bot.services.reminder_flow import ReminderFlow
+from app.bot.services.text_router import TextRouter
 from app.bot.services.wipe_flow import WipeFlow
 from app.core.backup_status import BackupStatus
 from app.core.clock import SystemClock
@@ -161,8 +164,11 @@ async def _run(settings: Settings) -> None:
                 llm_cache=LLMCacheStore(factory, clock, timedelta(0)),
                 report_settings=scheduler_rt.report_settings,
                 jobs=scheduler_rt.scheduler.repo,
+                clock=clock,
                 gmail=scheduler_rt.gmail,
             )
+            reminder_flow = ReminderFlow(scheduler_rt.reminders, pending, confirmations)
+            finance_flow = FinanceFlow(scheduler_rt.finance, pending, confirmations, clock)
             dp = build_dispatcher(
                 OwnerOnlyMiddleware(
                     settings.owner_telegram_id,
@@ -179,10 +185,14 @@ async def _run(settings: Settings) -> None:
                     "reminders": scheduler_rt.reminders,
                     "report_settings": scheduler_rt.report_settings,
                     "alerts": scheduler_rt.alerts,
-                    "gmail": scheduler_rt.gmail,  # None bo'lsa (GMAIL_ENABLED=false) handler yo'q
+                    "gmail": scheduler_rt.gmail,  # None bo'lsa (GMAIL_ENABLED=false)
+                    "finance": scheduler_rt.finance,
+                    "finance_flow": finance_flow,
+                    "gmail_flow": GmailFlow(scheduler_rt.gmail, pending, confirmations),
+                    "text_router": TextRouter(finance_flow, reminder_flow, pending),
                     "notes": notes,
                     "confirmations": confirmations,
-                    "reminder_flow": ReminderFlow(scheduler_rt.reminders, pending, confirmations),
+                    "reminder_flow": reminder_flow,
                     "wipe_flow": WipeFlow(
                         wipe_registry,
                         pending,
@@ -190,6 +200,8 @@ async def _run(settings: Settings) -> None:
                         factory,
                         clock,
                         backup=backup_status.wipe_hook(clock) if backup_status else None,
+                        last_backup=backup_status.last_backup_at if backup_status else None,
+                        backup_max_age_hours=settings.backup_max_age_hours,
                     ),
                 },
             )

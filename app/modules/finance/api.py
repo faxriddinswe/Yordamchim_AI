@@ -14,6 +14,7 @@ from app.modules.finance.jobs import (
 )
 from app.modules.finance.money import format_amount
 from app.modules.finance.parser import CONFIRM_THRESHOLD, FinanceParser, ParsedEntry
+from app.modules.finance.routing import looks_like_expense, parse_amount
 from app.modules.finance.schemas import (
     BudgetAlertInfo,
     BudgetStatus,
@@ -64,6 +65,8 @@ __all__ = [
     "fmt_entry_line",
     "fmt_report",
     "format_amount",
+    "looks_like_expense",
+    "parse_amount",
     "register_finance_jobs",
     "register_wipe",
 ]

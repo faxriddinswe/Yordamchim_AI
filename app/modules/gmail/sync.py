@@ -238,9 +238,10 @@ class SyncEngine:
                 result.ignored += 1
         return [out[m.message_id] for m in metas if m.message_id in out]
 
-    @staticmethod
-    def _item(m: EmailMeta, cls: Classification, h: str | None) -> NewEmailItem:
+    def _item(self, m: EmailMeta, cls: Classification, h: str | None) -> NewEmailItem:
         ignored = cls.category == "ignore"
+        # P34-M3: tasdiqlanmagan jo'natuvchi -> darhol push YO'Q (faqat digestda, belgi bilan)
+        silent = cls.category == "important" and not m.auth_pass
         return NewEmailItem(
             message_id=m.message_id,
             thread_id=m.thread_id,
@@ -254,6 +255,7 @@ class SyncEngine:
             llm_used=cls.llm_used,
             tag=cls.tag,
             content_hash=h,
+            notified_at=self._clock.now_utc() if silent else None,
             auth_pass=m.auth_pass,
             labels=m.labels,
         )

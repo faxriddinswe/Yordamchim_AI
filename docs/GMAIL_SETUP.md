@@ -11,14 +11,14 @@
 
 ## 0. Nima ulanadi va nima ulanmaydi
 - Faqat `https://www.googleapis.com/auth/gmail.readonly`. Kodda boshqa scope so'rash/qabul qilish rad etiladi (`ScopeNotAllowed`); Google ortiqcha scope bersa, token darhol bekor qilinadi.
-- Xat TANASI saqlanmaydi. Bot DBga faqat: message id, sender, subject, tasnif, qisqa xulosa, vaqt yozadi (90 kun). Bank/OTP/parol-tiklash/2FA/karta xatlari LLM'ga HECH QACHON ketmaydi va DBga ham mazmunsiz (faqat `sensitive` belgisi) yoziladi.
+- Xat TANASI saqlanmaydi. Bot DBga faqat: message id, sender, subject, tasnif, qisqa xulosa, vaqt yozadi (90 kun). Bank/OTP/parol-tiklash/2FA/karta xatlari kalit so'z/naqsh asosida lokal filtrlanadi va LLM'ga ketmaydi, DBga ham mazmunsiz (faqat `sensitive` belgisi) yoziladi. Bu evristik filtr (kafolat EMAS): ishonchli ro'yxatda bo'lmagan jo'natuvchining xatida pul miqdori, yakka 4-8 raqamli kod yoki karta oxiri bo'lsa ham sezgir hisoblanadi (fail-closed; yolg'on musbat mumkin).
 - LLM'ga faqat: sender, subject, ~500 belgi snippet (URL'siz), batch <= 10. LLM o'chiq/byudjet tugagan bo'lsa qoidaviy tasnif ishlaydi.
 
 ## 1. Google Cloud (bir martalik, faqat siz qila olasiz)
 1. https://console.cloud.google.com -> yangi project (masalan `yordamchim`).
 2. APIs & Services -> Library -> **Gmail API** -> Enable.
 3. **Google Auth Platform** (OAuth consent screen) -> Get started. Audience tanlovi:
-   - **Personal** (agar taklif qilinsa) - TAVSIYA. Faqat sizning Google akkauntingiz foydalana oladi; verifikatsiya, 100 foydalanuvchi cheklovi, 7 kunlik token muddati va "unverified app" ekrani yo'q. Tanlov DOIMIY (keyin External'ga o'zgartirib bo'lmaydi). Bitta egasi uchun aynan shu kerak.
+   - **Personal** (agar taklif qilinsa) - TAVSIYA. Faqat sizning Google akkauntingiz foydalana oladi; verifikatsiya, 100 foydalanuvchi cheklovi, 7 kunlik token muddati va "unverified app" ekrani yo'q. Tanlov DOIMIY (keyin External'ga o'zgartirib bo'lmaydi). Bitta egasi uchun aynan shu kerak. **MUHIM:** Personal rejimda ilovadan faqat uni YARATGAN Google akkaunti foydalana oladi, shuning uchun Cloud project'ni xatlari o'qiladigan Gmail akkauntining O'ZI bilan yarating (boshqa akkauntda yaratilgan project bilan boshqa Gmail'ni ulab bo'lmaydi; External + Test user varianti bundan mustasno).
    - Personal yo'q bo'lsa: **External** + app nomi + support email + o'z emailingizni **Test user** qo'shing. Sinovdan keyin darhol 6-bandga qarang (**In production**).
 4. Data Access (Scopes) -> Add scope -> faqat `.../auth/gmail.readonly`. (`gmail.readonly` - "restricted" scope; Personal rejimida verifikatsiya talab qilinmaydi.)
 5. Clients -> Create client -> Application type **Desktop app** -> JSON'ni yuklab oling.

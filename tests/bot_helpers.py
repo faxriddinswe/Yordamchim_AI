@@ -9,12 +9,15 @@ from unittest.mock import MagicMock
 
 import pytest
 from aiogram import Dispatcher
-from aiogram.types import CallbackQuery, Chat, Message, Update, User
+from aiogram.types import BufferedInputFile, CallbackQuery, Chat, Message, Update, User
 from app.bot.middlewares.owner_only import OwnerOnlyMiddleware
 from app.bot.router import build_feature_routers, build_registry
 from app.bot.services.confirmations import ConfirmationService
+from app.bot.services.finance_flow import FinanceFlow
+from app.bot.services.gmail_flow import GmailFlow
 from app.bot.services.pending import PendingStore
 from app.bot.services.reminder_flow import ReminderFlow
+from app.bot.services.text_router import TextRouter
 from app.bot.services.wipe_flow import BackupHook, WipeFlow
 from app.core.clock import FixedClock
 from app.core.context import UserContext
@@ -22,6 +25,8 @@ from app.core.health import HealthService
 from app.core.wipe import WipeRegistry
 from app.llm.client import LLMClient
 from app.main import build_dispatcher
+from app.modules.finance.api import FinanceService
+from app.modules.gmail.service import GmailService
 from app.modules.notes.service import NotesService
 from app.modules.reminders.api import ReminderParser, ReminderService
 from app.modules.reports.settings import ReportSettings
@@ -37,6 +42,10 @@ class Sent:
     edits: list[tuple[str, Any]] = field(default_factory=list)
     toasts: list[str] = field(default_factory=list)
     markup_removed: int = 0
+    photos: list[tuple[bytes, str | None]] = field(default_factory=list)
+    documents: list[tuple[str | None, bytes, str | None]] = field(default_factory=list)
+    deleted: int = 0
+    delete_fails: bool = False
 
     @property
     def texts(self) -> list[str]:
@@ -54,6 +63,8 @@ class Harness:
     registry: WipeRegistry
     pending: PendingStore
     clock: FixedClock
+    finance: FinanceService | None = None
+    alerts: list[tuple[int, str]] = field(default_factory=list)
     _next_id: int = 100
 
     def _mid(self) -> int:
@@ -102,6 +113,24 @@ def install_telegram_mock(mp: pytest.MonkeyPatch, sent: Sent) -> None:
         if text:
             sent.toasts.append(text)
 
+    async def answer_photo(self: Message, photo: BufferedInputFile, **kw: Any) -> None:
+        sent.photos.append(
+            (photo.data if isinstance(photo.data, bytes) else b"", kw.get("caption"))
+        )
+
+    async def answer_document(self: Message, document: BufferedInputFile, **kw: Any) -> None:
+        data = document.data if isinstance(document.data, bytes) else b""
+        sent.documents.append((document.filename, data, kw.get("caption")))
+
+    async def delete(self: Message, **kw: Any) -> bool:
+        if sent.delete_fails:
+            raise RuntimeError("cannot delete")
+        sent.deleted += 1
+        return True
+
+    mp.setattr(Message, "answer_photo", answer_photo)
+    mp.setattr(Message, "answer_document", answer_document)
+    mp.setattr(Message, "delete", delete)
     mp.setattr(Message, "answer", answer)
     mp.setattr(Message, "edit_text", edit_text)
     mp.setattr(Message, "edit_reply_markup", edit_markup)
@@ -116,6 +145,8 @@ def build_harness(
     *,
     llm: LLMClient | None = None,
     backup: BackupHook | None = None,
+    gmail: GmailService | None = None,
+    **wipe_kw: Any,
 ) -> Harness:
     sent = Sent()
     install_telegram_mock(mp, sent)
@@ -126,6 +157,16 @@ def build_harness(
     registry = WipeRegistry()
     notes.register_wipe(registry)
     report_settings = ReportSettings(factory, clock, JobRepository(factory))
+    alerts: list[tuple[int, str]] = []
+
+    class _Sender:
+        async def send_text(self, telegram_user_id: int, text: str) -> int | None:
+            alerts.append((telegram_user_id, text))
+            return 1
+
+    finance = FinanceService(factory, clock, llm, _Sender())
+    reminder_flow = ReminderFlow(reminders, pending, confirmations)
+    finance_flow = FinanceFlow(finance, pending, confirmations, clock)
     dp = build_dispatcher(
         OwnerOnlyMiddleware(OWNER, ctx),
         HealthService(),
@@ -136,10 +177,16 @@ def build_harness(
             "report_settings": report_settings,
             "notes": notes,
             "confirmations": confirmations,
-            "reminder_flow": ReminderFlow(reminders, pending, confirmations),
-            "wipe_flow": WipeFlow(registry, pending, confirmations, factory, clock, backup=backup),
+            "reminder_flow": reminder_flow,
+            "finance_flow": finance_flow,
+            "gmail_flow": GmailFlow(gmail, pending, confirmations),
+            "gmail": gmail,
+            "text_router": TextRouter(finance_flow, reminder_flow, pending),
+            "wipe_flow": WipeFlow(
+                registry, pending, confirmations, factory, clock, backup=backup, **wipe_kw
+            ),
         },
     )
     bot = MagicMock()
     bot.id = 1
-    return Harness(dp, bot, sent, ctx, reminders, notes, registry, pending, clock)
+    return Harness(dp, bot, sent, ctx, reminders, notes, registry, pending, clock, finance, alerts)

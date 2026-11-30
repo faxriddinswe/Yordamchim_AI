@@ -19,7 +19,7 @@ from app.modules.gmail.service import (
     GmailStatus,
 )
 from app.modules.gmail.types import EmailEvent
-from app.modules.gmail.wipe import register_wipe
+from app.modules.gmail.wipe import register_repository_wipe, register_wipe
 
 __all__ = [
     "SYNC_KIND",
@@ -40,5 +40,6 @@ __all__ = [
     "ensure_gmail_jobs",
     "load_gmail_settings",
     "register_gmail_jobs",
+    "register_repository_wipe",
     "register_wipe",
 ]
