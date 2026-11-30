@@ -45,6 +45,7 @@ class FireProcessor:
         self._clock = clock
         self._notifier = notifier
         self._alerts: OwnerNotifier = alerts or NullAlerter()
+        self._missed = 0  # joriy tick'da 24 soatdan ko'p kechikib skipped bo'lgan offset-0 soni
 
     async def process_due(self, now: datetime | None = None) -> int:
         """Scheduler poller: `register_poller("reminders", proc.process_due)`. Ishlanganlar soni."""
@@ -52,6 +53,7 @@ class FireProcessor:
         async with UnitOfWork(self._factory) as uow:
             ids = await ReminderRepository(uow.session, self._clock).due_fire_ids(now, BATCH)
         handled = 0
+        self._missed = 0
         for fire_id in ids:
             try:
                 if await self._process_one(fire_id, now):
@@ -65,6 +67,12 @@ class FireProcessor:
                         "error_type": type(exc).__name__,
                     },
                 )
+        if self._missed:
+            # matnsiz: faqat soni (maxfiylik); Alerter rate-limit qiladi
+            await self._alerts.notify_owner(
+                "reminders.missed", f"O'tkazib yuborilgan eslatmalar: {self._missed}"
+            )
+            self._missed = 0
         return handled
 
     async def _process_one(self, fire_id: int, now: datetime) -> bool:
@@ -96,6 +104,8 @@ class FireProcessor:
             if stale:
                 if await repo.finish_fire(fire, status="skipped"):
                     await finalize_occurrence(repo, reminder, now)
+                    if fire.offset_minutes == 0:
+                        self._missed += 1
                 log.info("fire_skipped_late", extra={"event": "reminders.skip", "fire_id": fire.id})
                 return True
         # --- tarmoq (DB tranzaksiyasidan tashqarida) ---

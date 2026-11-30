@@ -9,7 +9,7 @@ Fallback qoidasi (docs/handoff/bot-ux-engineer.md): boshqa handlerga mos kelmaga
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from app.bot.i18n import t
@@ -102,11 +102,14 @@ class ReminderFlow:
 
     # --- tugmalar (eslatma xabari / ro'yxat) ---
 
-    async def act(self, ctx: UserContext, action: ReminderAction, reminder_id: int) -> str:
+    async def act(
+        self, ctx: UserContext, action: ReminderAction, reminder_id: int, *, due_ts: int = 0
+    ) -> str:
         loc = ctx.locale
         try:
             if action is ReminderAction.DONE:
-                res = await self._reminders.done(ctx, reminder_id)
+                occ = datetime.fromtimestamp(due_ts, UTC) if due_ts > 0 else None
+                res = await self._reminders.done(ctx, reminder_id, occurrence_due=occ)
                 return t("reminder.done_next" if res.next_due_at else "reminder.done", loc)
             if action is ReminderAction.DELETE:
                 ok = await self._reminders.delete(ctx, reminder_id)

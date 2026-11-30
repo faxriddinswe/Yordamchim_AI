@@ -3,7 +3,9 @@
 
 Natija `RuleResult`; ishonch (confidence):
 - aniq vaqt + aniq sana/nisbiy: 0.9; faqat vaqt (bugun/ertaga avtomatik): 0.85;
-- sana bor, vaqt yo'q (standart 09:00): 0.6; soat 1-6 va ertalab/kechqurun aniqlanmagan: 0.6.
+- sana bor, vaqt yo'q (standart 09:00): 0.6; soat 1-6 va ertalab/kechqurun aniqlanmagan: 0.6;
+"kechasi/ночи/night": 1..5 -> AM, 6..11 -> PM, 12 -> 00:00; sana aniq bo'lsa tun o'sha kunga
+tegishli (sana +1) va ishonch 0.6 (tasdiq).
 < 0.8 bo'lsa chaqiruvchi LLM'ga o'tadi yoki egasidan tasdiq so'raydi.
 """
 
@@ -54,14 +56,16 @@ _REL = re.compile(
     r"|in\s+(\d{1,4})\s*(minutes?|mins?|hours?|days?|weeks?))\b"
 )
 _BAD_CLOCK = re.compile(r"\b(\d{1,2}):(\d{2})\b")
-_TIME_COLON = re.compile(r"\b([01]?\d|2[0-3])[:.]([0-5]\d)\b")
+# Faqat ":" — "3.50" (narx) va "15.12" (sana) vaqt emas. Nuqta faqat "soat/в/at" dan keyin.
+_TIME_COLON = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
 _TIME_SOAT = re.compile(r"\b(?:soat|в|at)\s+([01]?\d|2[0-3])(?:[:.]([0-5]\d))?\b")
-_TIME_DA = re.compile(r"\b([01]?\d|2[0-3])\s*(?:da|dа|ga)\b")
+_TIME_DA = re.compile(r"\b([01]?\d|2[0-3])\s*(?:da|dа)\b")  # "5 ga" vaqt emas
 _DATE_NUM = re.compile(r"\b(\d{1,2})[./](\d{1,2})\b(?![:.]\d)")
 _DATE_MONTH = re.compile(r"\b(\d{1,2})(?:-|\s+)(" + "|".join(_MONTHS) + r")\b")
 
 _MORNING = re.compile(r"\b(ertalab|tongda|утра|утром|am|morning)\b")
-_EVENING = re.compile(r"\b(kechqurun|kechasi|kechki|oqshom|вечера|вечером|ночи|pm|evening|night)\b")
+_EVENING = re.compile(r"\b(kechqurun|kechki|oqshom|вечера|вечером|pm|evening)\b")
+_NIGHT = re.compile(r"\b(kechasi|tunda|tungi|ночи|ночью|night)\b")
 _NOON = re.compile(r"\b(tushda|tushlikda|tushdan keyin|днем|днём|afternoon)\b")
 _FILLER = re.compile(
     r"\b(eslat(?:ib)?(?: qo'y| qo'ying| ber)?|menga|iltimos|remind me(?: to)?|"
@@ -93,15 +97,24 @@ def _clean_text(s: str) -> str:
     return s
 
 
-def _apply_period(hour: int, low: str) -> tuple[int, bool]:
-    """(soat, noaniqmi)."""
+def _apply_period(hour: int, low: str) -> tuple[int, bool, bool]:
+    """(soat, noaniqmi, kechaMi). `kechaMi`: tun tokeni bor va soat 12/1..5 (yarim tun
+    atrofi): sana aniq bo'lsa tun o'sha kunga tegishli => sana +1 (chaqiruvchi qo'llaydi)."""
+    if _NIGHT.search(low):
+        if hour == 12:
+            return 0, False, True
+        if 1 <= hour <= 5:
+            return hour, False, True  # AM: "kechasi 2da" = 02:00
+        if 6 <= hour <= 11:
+            return hour + 12, False, False  # "kechasi 10da" = 22:00
+        return hour, False, False
     if _EVENING.search(low):
-        return (hour + 12 if 1 <= hour <= 11 else hour), False
+        return (hour + 12 if 1 <= hour <= 11 else hour), False, False
     if _NOON.search(low):
-        return (hour + 12 if 1 <= hour <= 6 else hour), False
+        return (hour + 12 if 1 <= hour <= 6 else hour), False, False
     if _MORNING.search(low):
-        return (0 if hour == 12 else hour), False
-    return hour, 1 <= hour <= 6
+        return (0 if hour == 12 else hour), False, False
+    return hour, 1 <= hour <= 6, False
 
 
 def parse_rules(text: str, now_local: datetime) -> RuleResult | None:
@@ -185,11 +198,12 @@ def parse_rules(text: str, now_local: datetime) -> RuleResult | None:
             work = _strip(work, m.span())
             break
     ambiguous = False
+    night_shift = False
     if hh is not None:
-        hh, ambiguous = _apply_period(hh, work)
+        hh, ambiguous, night_shift = _apply_period(hh, work)
         if hh > 23:
             return None
-        for pat in (_MORNING, _EVENING, _NOON):
+        for pat in (_MORNING, _EVENING, _NOON, _NIGHT):
             work = pat.sub(" ", work)
 
     if hh is None and day_offset is None and weekday is None and explicit_date is None:
@@ -208,6 +222,9 @@ def parse_rules(text: str, now_local: datetime) -> RuleResult | None:
         confidence = 0.85
     if ambiguous:
         confidence = min(confidence, 0.6)
+    explicit_day = day_offset is not None or weekday is not None or explicit_date is not None
+    if night_shift and explicit_day:
+        confidence = min(confidence, 0.6)  # "ertaga kechasi 2da": qaysi kun? tasdiq so'raladi
 
     if day_offset is not None:
         due_date = base_date + timedelta(days=day_offset)
@@ -230,4 +247,6 @@ def parse_rules(text: str, now_local: datetime) -> RuleResult | None:
         if datetime.combine(due_date, at) <= now_local:
             due_date += timedelta(days=1)
 
+    if night_shift and explicit_day:
+        due_date += timedelta(days=1)  # tun o'sha kunning davomi: yarim tundan keyingi soat
     return RuleResult(task[:300], datetime.combine(due_date, at), recurrence, confidence)

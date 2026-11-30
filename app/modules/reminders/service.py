@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Sequence
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -36,6 +36,10 @@ TOMORROW_HOUR = 9  # S2: "ertaga 09:00"
 LIVE_STATUSES = ("active", "fired")
 MAX_TEXT = 300
 ANY_STATUS = ("skipped", "sent", "failed")
+
+
+def _utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
 class ReminderService:
@@ -191,14 +195,31 @@ class ReminderService:
             raise ReminderNotFound("eslatma topilmadi")
         return r
 
-    async def done(self, ctx: UserContext, reminder_id: int) -> DoneResult:
-        """Bir martalik: 'done'. Takroriy: joriy occurrence yopiladi, keyingisiga o'tadi."""
+    async def done(
+        self, ctx: UserContext, reminder_id: int, *, occurrence_due: datetime | None = None
+    ) -> DoneResult:
+        """Bir martalik: 'done'. Takroriy: joriy occurrence yopiladi, keyingisiga o'tadi.
+
+        `occurrence_due`: tugma bosilgan xabardagi occurrence due_at (UTC). Takroriyda u
+        `r.due_at` dan KICHIK bo'lsa, o'sha occurrence allaqachon yuborilib seriya o'tib
+        bo'lgan: qayta o'tkazilmaydi, keyingi occurrence fire'lari tegilmaydi (faqat snooze
+        fire'lari bekor)."""
+        if occurrence_due is not None and occurrence_due.tzinfo is None:
+            occurrence_due = occurrence_due.replace(tzinfo=UTC)
         now = self._clock.now_utc()
         async with UnitOfWork(self._factory) as uow:
             repo = ReminderRepository(uow.session, self._clock)
             r = await self._load(repo, ctx, reminder_id)
             if r.status == "done":
                 return DoneResult(ReminderView.of(r), None)
+            if (
+                r.rrule is not None
+                and occurrence_due is not None
+                and occurrence_due.replace(second=0, microsecond=0)
+                < _utc(r.due_at).replace(second=0, microsecond=0)
+            ):
+                await repo.skip_pending(r.id, only_snooze=True)
+                return DoneResult(ReminderView.of(r), r.due_at)
             await repo.skip_pending(r.id)
             nxt: datetime | None = None
             if r.rrule is not None:

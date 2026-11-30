@@ -172,3 +172,100 @@ Hozircha hech bir feature `LLMClient.run` ni chaqirmaydi (grep bilan tasdiqlandi
 
 ### Egalar
 - N-1: devops-engineer (+ backend-core test fayli). N-2: backend-core-engineer. N-3, M-4 qoldig'i, N-5: llm-engineer (Gmail adapteri bilan).
+
+---
+
+## Faza 2 xavfsizlik sharhi (2026-11-30, `d1e99e8..HEAD` = `7ab5373`, `044ac36`)
+
+**Ko'rib chiqilgan:** 122 fayl: `/wipe` oqimi (`app/bot/services/wipe_flow.py`, `app/core/wipe.py`, modul `wipe.py` lari), confirm/pending (`app/bot/handlers/confirm.py`, `app/bot/services/{confirmations,pending,reminder_flow}.py`, `app/core/repositories.py`), reminder parser + LLM (`app/modules/reminders/parser.py`, `app/llm/{sanitize,service,tasks}.py`, `reminder_parse.v2.md`), notes FTS5 (`app/modules/notes/*`, migratsiya `0003`), Open-Meteo (`app/modules/reports/{weather,http,settings}.py`), scheduler/alert/heartbeat, backup (`docker/backup/*`, `scripts/test_backup_restore.sh`, `docker-compose.yml`, RUNBOOK 7), CI. **Kod o'zgartirilmadi.**
+
+### Xulosa
+- **Ochiq High: YO'Q.** Faza 2 **shartli tasdiqlanadi**: P2-M1 va P2-M2 keyingi relizdan (prod'da `/wipe` ishlatilishidan) OLDIN yopilsin yoki egasi ongli ravishda qabul qilsin (variantlar quyida).
+- Medium: 2, Low: 6, Info: 5. Faza 1 qoldiqlari: N-1, N-2, N-3, L-6 (wipe), L-7 (handler) yopildi; M-4 qoldig'i, I-2, I-3, I-4, N-5 Gmail fazasigacha ochiq.
+
+### Haqiqatan bajarilgan tekshiruvlar
+| Tekshiruv | Natija |
+|---|---|
+| `uv export --frozen --no-emit-project --no-hashes` + `pip-audit==2.10.1 --disable-pip --no-deps` | `No known vulnerabilities found` (195 qator) |
+| `uv audit --frozen` (uv 0.13.8) | `Found no known vulnerabilities ... in 67 packages` |
+| gitleaks 8.30.1 (SHA256 `551f6fc8...` tekshirildi) `detect --config .gitleaks.toml --redact` (8 commit) va `dir .` | **no leaks found** (N-1 yopildi) |
+| Git tarixida age kalitlari (`AGE-SECRET-KEY-1...`, `age1...`), kuzatilayotgan `*.age`/kalit fayllari | Yo'q. `.gitignore`: `*.age`, `age-key*.txt`, `key.txt`, `keys.txt`, `backups/` |
+| `pytest -q` | 425 passed |
+| `sh scripts/test_backup_restore.sh` (lokal age) | `PASS: backup -> age -> restore` (18 jadval, head 0003; noto'g'ri kalit va maxfiy kalit-recipient rad etildi) |
+| age v1.3.2 tegi `git ls-remote` | Mavjud (`b74dce4c`); Dockerfile `ADD --checksum=sha256` bilan pinlangan |
+| SQLite qoldiq ma'lumot sinovi (stdlib sqlite3, `python:3.12-slim` image'da ham) | `PRAGMA secure_delete` = 1 (Debian kompilyatsiyasi): oddiy jadvaldan o'chirilgan qatorlar faylda va `Connection.backup` nusxasida QOLMAYDI. **Lekin** FTS5 (`content='notes'`, 0003 triggerlari bilan aynan model): 20 qayd o'chirilgandan keyin `MATCH` 0 qaytaradi, ammo token matni DB faylida 6 marta qoladi; `INSERT INTO notes_fts(notes_fts) VALUES('optimize')` (yoki `'rebuild'`) dan keyin 0 (P2-M1) |
+| Log chaqiruvlari (`grep log.* extra=` barcha yangi modullarda) | Faqat id/son/tur/kod; eslatma/qayd matni, summa, koordinata log'ga tushmaydi |
+| Alert/heartbeat matnlari (`notify_owner` 5 chaqiruv joyi) | Faqat `type(exc).__name__`, job kind, AppError kodi, urinish soni, vaqt. Mazmun yo'q |
+| FTS5 so'rovi | `split_query` faqat `\w` qoldiradi, har so'z qo'shtirnoqda, `"` ikkilanadi, `MATCH :q` bind; teglar `:t{i}` bind, `MAX_TAGS=10`; SQL'da faqat o'zgarmas matn. **SQL/FTS in'ektsiya yo'q** |
+
+### Yaxshi holatlar (tasdiqlandi)
+- **Confirm/pending:** `claim` bitta `UPDATE ... WHERE id AND user_id AND consumed_at IS NULL AND expires_at > now RETURNING` (atomik, bir martalik, TTL, user-scoped). Ikki marta bosish/replay -> `confirm.stale`. `OwnerBoundFilter` (callback `owner_id` == `user_ctx.user_id`) OwnerOnlyMiddleware ustidan ikkinchi qatlam; callback'da payload yo'q, faqat 60-bit tasodifiy id.
+- **/wipe:** 2 bosqich (tugma -> yangi 60-bit kod, 5 daq TTL, `WIPE <kod>` fullmatch). Kod va intent turli `kind`; intent id'ni `WIPE` matni bilan, kodni callback bilan ishlatib bo'lmaydi (kind tekshiruvi). Modullar wipe vaqtida registry bilan qayta tekshiriladi. Ikki parallel `WIPE kod` -> faqat bittasi claim qiladi. Begona foydalanuvchi middleware'da drop. `audit_log` faqat modul nomlari. `llm_usage` ataylab saqlanadi (byudjet chetlab o'tilmasin, mazmun yo'q) - asoslangan.
+- **LLM:** reminder parser avval qoidalar (>=0.8 bo'lsa LLM yo'q), LLM bir marta, asbobsiz, `extra=forbid` sxema (`text<=300`, `tz` IANA tekshiruvi, enum'lar, izchillik validatori); kirish 1000 belgiga kesiladi; markaziy `mask_value` (kengaytirilgan OTP/karta/Unicode raqam) va tasodifiy delimiter (Faza 1 M-3) amal qiladi; N-3 `_safe_loc` bilan yopildi. Erkin matn `looks_like_reminder` filtridan o'tmasa LLM'ga bormaydi. Notes LLM'ga umuman ketmaydi (grep bilan tasdiqlandi).
+- **Telegram chiqishi:** `parse_mode` hech qayerda yo'q (`Bot(token=...)` default'siz) -> foydalanuvchi/LLM matni HTML sifatida talqin qilinmaydi.
+- **Open-Meteo:** faqat `latitude/longitude` (2 xona, default Toshkent markazi 41.31/69.28), `daily` maydonlar, `timezone`, `forecast_days`, umumiy `User-Agent: yordamchim-bot/1.0`. Koordinata o'rnatuvchi buyruq yo'q (faqat default). Javob 256 KB bilan cheklangan, xato matnida URL/javob yo'q, 1 soat kesh.
+- **Backup:** serverda faqat public kalit (`AGE-SECRET-KEY-*` rad etiladi, testda tekshirilgan); backup konteyneriga `.env` berilmaydi (faqat `BACKUP_*`), non-root 10001, `read_only`, `cap_drop: ALL`, `no-new-privileges`, tmpfs `noexec,nosuid,nodev`, `memswap_limit=mem_limit` (ochiq snapshot swap'ga tushmaydi); ochiq snapshot `mktemp -d` (0700) ichida 0600, `trap` bilan o'chiriladi; `.part` -> `mv` atomik; `restore.sh` `umask 077`, jonli DB'ga tegmaydi, `OUT` ustiga yozmaydi, `mode=ro` bilan tekshiradi; age binari SHA256 bilan pinlangan, base image digest bilan.
+
+---
+
+### Medium
+
+**P2-M1. `/wipe notes` (va `/delnote`) dan keyin qayd matni FTS5 indeksida (DB faylida va keyingi backup'larda) qoladi.**
+- `migrations/versions/20261130_0003_notes.py:26-30` (`notes_fts_ad` trigger `'delete'` buyrug'i), `app/modules/notes/service.py:112-117` (`delete_all`), `app/modules/notes/repository.py:119-121`. FTS5 external-content'da `'delete'` faqat o'chirish belgisini yozadi; eski segmentlardagi tokenlar (normallashtirilgan `search_text`, ya'ni deyarli butun qayd matni) segment birlashtirilguncha `notes_fts_data` da qoladi. Sinovda 20 ta o'chirilgan qaydning tokenlari faylda topildi; `Connection.backup` ularni har kungi shifrlangan backup'ga ham ko'chiradi.
+- Nega Medium: foydalanuvchiga "QAYTARIB BO'LMAS tarzda o'chiriladi" (`app/bot/i18n.py:134-136`) deyiladi, SECURITY.md 2 (I qatori) `/wipe` ni DB o'g'irlanishiga qarshi himoya sifatida sanaydi. DB fayli o'g'irlansa "o'chirilgan" qaydlar matni tiklanadi.
+- Tuzatish (backend-core/notes egasi): `delete_all` dan keyin shu tranzaksiyada `INSERT INTO notes_fts(notes_fts) VALUES('optimize')` (sinovda qoldiqni 0 ga tushirdi; `secure_delete=1` sharti bilan). `secure_delete` ni kompilyatsiyaga tayanmasdan `app/core/db.py:sqlite_pragmas` da `PRAGMA secure_delete=ON` bilan majburlash. Wipe oxirida `PRAGMA wal_checkpoint(TRUNCATE)` (eski WAL freymlari). `/delnote` uchun: maintenance job'da kunlik `optimize` (arzon, bitta foydalanuvchi). Test: qayd qo'shish -> wipe -> DB fayli baytlarida noyob token yo'q.
+
+**P2-M2. `/wipe` oldidan backup olinmaydi (ARCHITECTURE:200 va SECURITY.md:84 talabi bajarilmagan).**
+- `app/main.py:173` `WipeFlow(...)` `backup=` siz; `app/bot/services/wipe_flow.py:92-97` hook `None` bo'lsa jimgina o'tkazib yuboriladi. bot-ux handoff (5-band) buni ochiq deb qayd etgan. Natija: tasdiqlangan `/wipe all` oxirgi tungi backup'dan keyingi (24 soatgacha) ma'lumotni tiklab bo'lmas holda yo'qotadi; foydalanuvchi matni backup haqida hech narsa demaydi.
+- Variantlar (egasi/orkestrator qarori; qaytarib bo'lmas amal bo'lgani uchun men tanlamayman):
+  (a) bot konteyneriga `/backups` ni ulamasdan, umumiy volume'da "trigger" fayl + backup konteyneri uni kuzatadi, bot `last_ok` yangilanishini (masalan 120 s) kutadi, aks holda `wipe.backup_failed` (fail-closed). Bot'ga age/kalit kerak emas.
+  (b) bot ichida `sqlite3.backup` + `age` (public kalit) bilan shifrlangan nusxa - bot'ga `BACKUP_AGE_RECIPIENT` va `/backups` yozish huquqi qo'shiladi (hujum yuzasi oshadi).
+  (c) minimal: hook backup'ning yangiligini tekshiradi (`/backups/daily` ichidagi eng yangi fayl < 26 soat, read-only mount), eskirgan bo'lsa rad etadi; plus `wipe.warn` matniga "oxirgi backup: <vaqt>" qo'shiladi. Arzon, lekin oxirgi 24 soat baribir yo'qoladi.
+  Qaysi biri bo'lmasin: SECURITY.md 7 va ARCHITECTURE shunga moslansin. Egalar: devops (backup tomoni) + bot-ux (hook).
+
+### Low
+
+- **P2-L1. Modul bo'yicha wipe boshqa jadvallarda nusxalarni qoldiradi.** `/wipe reminders`: eslatma matni `llm_cache.response` da (`ReminderOutput.text`, 30 kun TTL) va `pending_actions.payload` da (`app/bot/services/reminder_flow.py:66-71`, `kind=reminder.create`, maintenance purge'gacha) qoladi. `app/modules/reminders/wipe.py:18-24` faqat `reminders`/`reminder_fires` ni o'chiradi. Tuzatish (scheduler-reminders + backend-core): reminders wipe'i `llm_cache` dan `task='reminder_parse'` yozuvlarini va `pending_actions` dan `kind LIKE 'reminder.%'` ni ham o'chirsin (`llm_cache.task` ustuni bor); test bilan.
+- **P2-L2. `audit_log` faqat muvaffaqiyatli yo'lda yoziladi va natijani aks ettirmaydi.** `app/bot/services/wipe_flow.py:92-105`: backup xatosi, `ValidationFailed`, qisman muvaffaqiyatsiz modullar alohida yozilmaydi; `entity` so'ralgan modullar (bajarilganlar emas). Tuzatish (bot-ux): `action="wipe"` + `entity` = `ok:<modullar>;fail:<modullar>` yoki alohida `wipe.failed`/`wipe.backup_failed` yozuvlari (faqat nomlar, son).
+- **P2-L3. Backup muvaffaqiyatsizligi haqida owner'ga alert yo'q.** `docker/backup/loop.sh:8` faqat konteyner logiga yozadi; healthcheck `unhealthy` ni hech kim kuzatmaydi (RUNBOOK 7.2 buni ochiq xavf deb tan oladi). Masalan tmpfs 128m dan katta DB (`docker-compose.yml:63`) backup'ni jimgina to'xtatadi. Tuzatish (devops): bot scheduler'ida kunlik tekshiruv - `/backups/daily` (read-only mount) eng yangi fayl yoshi > 26 soat -> `alerts.notify_owner("backup.stale", ...)` (mazmunsiz); tmpfs hajmini DB hajmiga bog'lash yoki snapshot'ni `/backups/.tmp` (0700) ga yozib darhol shifrlash.
+- **P2-L4. Backup konteyneriga tarmoq kerak emas, lekin default network'da.** `docker-compose.yml:38-71`. Tuzatish (devops): `network_mode: none` (age/sqlite tarmoqsiz ishlaydi). Shuningdek `bot-data` rw ulanishi (WAL `-shm` uchun) hujjatlangan; qabul qilinadi.
+- **P2-L5. Restore'dan keyin ochiq (shifrlanmagan) DB nusxalari qoladi.** RUNBOOK 7.4 `/tmp/restored.db` ga yozadi va faqat `id.txt` ni `shred` qilishni aytadi; 7.5 esa `$PWD/restored.db` ni ishlatadi (yo'llar mos emas) va `app.db.before-restore` ham ochiq qoladi. Tuzatish (devops, RUNBOOK): yagona yo'l (`umask 077` papka), tugagach `shred -u restored.db`, `before-restore` ni ham muddat bilan o'chirish; maxfiy kalitni serverga emas, iloji bo'lsa restore'ni owner kompyuterida qilish.
+- **P2-L6. `/wipe` va backup retention: o'chirilgan ma'lumot shifrlangan backup'larda 8 haftagacha yashaydi.** 14 kunlik + 8 haftalik retention (`docker/backup/backup.sh:10-11`); `wipe.warn` matni buni aytmaydi. Bu xususiyat (tiklash imkoni), lekin foydalanuvchiga ochiq aytilishi kerak. Tuzatish (bot-ux + docs): `wipe.warn`/`wipe.done` ga "zaxira nusxalarda N haftagacha qoladi" jumlasi; SECURITY.md 7 ga yozish.
+
+### Info
+- **P2-I1.** `app/bot/services/wipe_flow.py:89-91`: `claim` kind tekshiruvidan OLDIN; `WIPE <boshqa_pending_id>` (masalan eslatma tasdig'i) o'sha amalni iste'mol qiladi. Faqat owner, faqat o'z amali; zarar yo'q. Xohlansa `claim(..., kind=CODE_KIND)` WHERE shartiga.
+- **P2-I2.** `ReminderCb` (`app/bot/keyboards/reminders.py:23-26`) da `owner_id` yo'q va Delete tugmasi tasdiqsiz. OwnerOnlyMiddleware + servisda `user_id` scoping bor -> xavf yo'q; SECURITY.md 5.5 ("o'chirish faqat owner tugmasi") bajarilgan.
+- **P2-I3.** Forward qilingan uchinchi shaxs xabarlari (raqamli) erkin matn sifatida reminder parser'ga va zarur bo'lsa LLM'ga ketadi. `mask_value` + delimiter + sxema bilan cheklangan; LLM `text` maydoni 300 belgi, plain text, owner tasdiqlaydi. Qabul qilinadi.
+- **P2-I4.** CI'da `apt-get install age` versiyasi pinlanmagan (faqat test bosqichi; prod image SHA bilan pinlangan). Ahamiyatsiz.
+- **P2-I5.** `.dockerignore` da `*.age`, `age-key*.txt`, `key.txt` yo'q (`backups` bor). Image'larga faqat aniq papkalar `COPY` qilingani uchin hech narsa tushmaydi, lekin build context'ga yuboriladi. Tuzatish (devops, ixtiyoriy): `.gitignore` dagi naqshlarni `.dockerignore` ga ham qo'shish.
+
+### docs/SECURITY.md muvofiqligi (ma'lumot oqimi jadvali)
+Hujjat hali "Holat: Faza 0"; Faza 2 da yangilanmagan. Farqlar:
+| Qator | Hujjatda | Haqiqat | Kerakli o'zgarish |
+|---|---|---|---|
+| Open-Meteo | "Toshkent koordinatalari (shahar darajasida)" | Mos: lat/lon 2 xona (default shahar markazi) + `timezone=Asia/Tashkent` + umumiy UA + server IP | `timezone` va UA ni qo'shish; kelajakda koordinata sozlamasi qo'shilsa 1-2 xonaga yaxlitlash sharti |
+| Telegram | "haftalik shifrlangan backup fayli" | Amalga oshirilmagan (RUNBOOK 7.3: "hali qilinmagan") | "reja" deb belgilash |
+| Tashqi backup saqlash | Yo'q | RUNBOOK 7.3: rsync (pull) / rclone (B2/S3/Drive) variantlari; tanlanmagan | Tanlanganda yangi qator: faqat `*.db.age` (shifrlangan) ketadi |
+| LLM provayder | "moliya/eslatma matni" | Hozir faqat eslatma matni (qoidaviy parser ishonchi < 0.8 bo'lsa, maskalangan, <=1000 belgi) + `now_local`, `weekday`, `tz`. Qaydlar LLM'ga KETMAYDI | Aniqlashtirish |
+| 7-bo'lim `/wipe` | "oldin shifrlangan backup" | Yo'q (P2-M2) | P2-M2 qaroriga ko'ra |
+| 1-bo'lim aktivlar | age kaliti "env / parol menejeri" | Serverda faqat public kalit (env), maxfiy kalit parol menejerida (RUNBOOK 7.1) | Mos |
+Egasi: security-reviewer (orkestrator ruxsati bilan keyingi qadamda yangilayman) yoki solution-architect.
+
+### Uchinchi tomonlar (Faza 2 holati)
+| Tomon | Nima ketadi |
+|---|---|
+| Telegram | Eslatma xabarlari (matn), hisobotlar (ob-havo, eslatmalar), qayd ro'yxatlari/qidiruv natijalari (200 belgi preview), `/wipe` kodi, alert/restart xabarlari (mazmunsiz) |
+| LLM provayder | Faqat `reminder_parse`: maskalangan eslatma matni (<=1000) + vaqt konteksti; user/telegram ID yo'q |
+| Open-Meteo | Yuqoridagi jadval |
+| GitHub (build vaqtida) | age reliz arxivi yuklab olinadi (SHA256 tekshiriladi); runtime'da hech narsa |
+
+### # VERIFY
+- `PRAGMA secure_delete` default'i `python:3.12-slim` (Debian) sqlite kompilyatsiyasiga bog'liq (bugun 1); digest yangilanganda o'zgarishi mumkin -> P2-M1 dagi aniq PRAGMA tavsiyasi shu sababli.
+- FTS5 `automerge` default parametrlari qoldiq tokenlar qancha vaqt yashashini belgilaydi (sqlite.org/fts5.html) - aniq muddat o'lchanmagan.
+- Open-Meteo bepul API shartlari (nomtijoriy, CC BY 4.0) - `weather.py` docstring'idagi 2026-11-30 tekshiruviga tayanildi.
+- Faza 1 # VERIFY bandlari o'z kuchida.
+
+### Egalar
+- P2-M1: backend-core-engineer (db pragmalar) + notes egasi. P2-M2: devops-engineer + bot-ux-engineer (egasi variantni tanlaydi).
+- P2-L1: scheduler-reminders-engineer + backend-core. P2-L2, P2-L6, P2-I1: bot-ux-engineer. P2-L3, P2-L4, P2-L5, P2-I4, P2-I5: devops-engineer.
+- SECURITY.md yangilash: security-reviewer / solution-architect.

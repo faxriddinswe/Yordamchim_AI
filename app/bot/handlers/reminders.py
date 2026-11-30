@@ -53,7 +53,9 @@ async def on_reminder_button(
     user_ctx: UserContext,
     reminder_flow: ReminderFlow,
 ) -> None:
-    text = await reminder_flow.act(user_ctx, callback_data.action, callback_data.reminder_id)
+    text = await reminder_flow.act(
+        user_ctx, callback_data.action, callback_data.reminder_id, due_ts=callback_data.due
+    )
     await query.answer(text)
     if isinstance(query.message, Message):
         await query.message.edit_reply_markup(reply_markup=None)

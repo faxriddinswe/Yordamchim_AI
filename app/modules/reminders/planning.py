@@ -41,9 +41,10 @@ def plan_fires(
     due_at: datetime, offsets: Sequence[int], tz: ZoneInfo, now: datetime
 ) -> list[tuple[int, datetime]]:
     """(offset, fire_at) — o'tib ketgan offsetlar yaratilmaydi (ARCHITECTURE 6.2).
-    Hech biri qolmasa vaqtida (0) fire qo'shiladi: eslatma yo'qolmasin."""
+    Hech biri qolmasa va due_at hali kelmagan bo'lsa vaqtida (0) fire qo'shiladi; due_at ham
+    o'tib ketgan bo'lsa bo'sh ro'yxat (o'tmishdagi fire yaratilmaydi)."""
     planned = [(o, fire_time(due_at, o, tz)) for o in offsets]
     future = [(o, t) for o, t in planned if t > now]
-    if not future:
+    if not future and due_at > now:
         future = [(0, due_at)]
     return future
