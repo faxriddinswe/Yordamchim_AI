@@ -185,7 +185,17 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(data, ensure_ascii=False, default=str)
 
 
-_NOISY_LIBS = ("anthropic", "openai", "httpx", "httpcore", "aiohttp", "google", "google_genai")
+_NOISY_LIBS = (
+    "anthropic",
+    "openai",
+    "httpx",
+    "httpcore",
+    "httpx2",
+    "httpcore2",
+    "aiohttp",
+    "google",
+    "google_genai",
+)
 
 
 def setup_logging(

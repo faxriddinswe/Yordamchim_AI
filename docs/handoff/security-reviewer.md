@@ -101,3 +101,74 @@
 - M-3, M-4, M-7, L-2, L-4, L-5, L-6: llm-engineer.
 - M-5, L-7: bot-ux-engineer.
 - M-6, L-8, L-9: devops-engineer.
+
+---
+
+## Faza 1 QAYTA sharh (2026-11-30, commit `2beec3a`)
+
+**Ko'rib chiqilgan:** `git diff 3f12dae..HEAD` (51 fayl), yangi `app/llm/sanitize.py`, `app/llm/limits.py`, `app/core/logging.py`, `app/bot/middlewares/owner_only.py`, `.github/workflows/ci.yml`, `.gitleaks.toml`, `.github/dependabot.yml`, `docker/Dockerfile`, `docker-compose.yml`. **Kod o'zgartirilmadi.**
+
+### Xulosa
+- **Ochiq High: YO'Q.** Faza 1 tasdiqlanadi, sharti: **N-1 (gitleaks CI'ni qizil qiladi) push/merge'dan oldin tuzatilsin.**
+- Oldingi 7 Medium'dan 5 tasi yopildi, M-4 qisman (Gmail fazasi sharti saqlanadi), M-6 o'rniga N-1.
+- Yangi: Medium 1 (N-1), Low 2 (N-2, N-3), Info 2 (N-4, N-5).
+
+### Bajarilgan tekshiruvlar
+| Tekshiruv | Natija |
+|---|---|
+| `uv export --frozen --no-emit-project --no-hashes` + `pip-audit==2.10.1 --disable-pip --no-deps` | `No known vulnerabilities found` (195 qator) |
+| `uv audit --frozen` (uv 0.13.8) | `Found no known vulnerabilities ... in 67 packages` |
+| gitleaks 8.30.1 (CI bilan bir xil binar, SHA256 `551f6fc8...` tekshirildi), `detect --config .gitleaks.toml` (5 commit) va `dir .` | **1 topilma**: `gcp-api-key`, `tests/test_logging.py:111`, commit `2beec3a` (soxta test kaliti, haqiqiy sir emas). CI `secrets` job `--exit-code 1` bilan **yiqiladi** (N-1) |
+| `pytest -q` | 170 passed |
+| Base image digest'lari `docker buildx imagetools inspect` | Ikkalasi Dockerfile'dagi bilan mos (`uv:0.13.10@a3ea1357...`, `python:3.12-slim@5b5fe805...`) |
+| `redact_text` amalda (skript) | `.../bot<TOKEN>/getMe`, `/file/bot<TOKEN>/...`, `AIzaSy...` (35 belgi), `sk-ant-`, `sk-proj-`, Bearer, `?key=AIza...`, karta, telefon, summa: hammasi maskalandi. Ro'yxatga olingan sir literal almashtiriladi; `log.exception` da faqat `exc_type` + `exc_frames` (xabar matni yo'q) |
+| `setup_logging("DEBUG", prod=True)` | root INFO ga clamp, DEBUG yozuv chiqmadi; `anthropic`/`openai`/`google_genai` WARNING. Lekin `httpx2`/`httpcore2` INFO da qoldi (N-2) |
+| `wrap_input` (payload ichida `</input-abc> ... <input-abc> & \<`) | Ramka ichida `<`/`>`/`&` `<`/`>`/`&` ga aylandi, JSON qayta o'qilganda kirish bilan aynan teng; yopuvchi teg bitta |
+| `mask_text` (19 holat) | Luhn karta (Visa, Uzcard 8600) -> `**** NNNN`; `kodingiz: 123456`, `Your code is ...`, `... is your verification code`, `Код подтверждения: ...`, `pin 1234`, `parol: x` maskalandi. **Maskalanmadi**: `Tasdiqlash kodi 77 88 99`, `OTP: 12 34 56`, `Kod: 1234-5678` (faqat birinchi yarmi), `Your one-time password is 993311`, `SMS: 554433 — Click uchun kod`, `your security code\n\n 987654`, to'liq kenglikdagi raqamlar (M-4 qoldig'i) |
+
+### Topilmalar holati
+| ID | Daraja | Holat | Dalil / izoh |
+|---|---|---|---|
+| M-1 | Medium | **Yopildi** | `app/core/logging.py:52` `(?<![A-Za-z0-9])(?:bot)?\d{5,}:...`, `:68` `AIza[0-9A-Za-z_-]{30,}`, `register_secrets` + `main._runtime_secrets`; testlar `tests/test_logging.py` |
+| M-2 | Medium | **Yopildi** | `config.py` prod+DEBUG -> fail-fast; `setup_logging(prod=True)` clamp; SDK loggerlari >= WARNING. Qoldiq: N-2 |
+| M-3 | Medium | **Yopildi** | `service.py:55-65` har chaqiruvda `token_hex(8)` delimiter, `<>&` escape, delimiter kesh kalitida yo'q. Qoldiq: N-3 |
+| M-4 | Medium | **Qisman (ochiq)** | Markazlashgan `mask_value` provayder va kesh kalitidan oldin (`service.py:161`), `sensitive` fail-closed (`service.py:151`). Ochiq: OTP naqshi bo'shliqli/tireli kodlar, "one-time password", oldin kelgan kod + "kod" so'zi, yangi qator bilan ajratilgan holatlarni o'tkazib yuboradi (yuqoridagi jadval); hech bir kirish sxemasida `sensitive` maydoni yo'q (N-5). **Gmail/email kontenti LLM'ga yuborilishidan OLDIN** chaqiruvchi tomonda bank/OTP xat filtri (yuboruvchi + kalit so'z, fail-closed) majburiy; aks holda High |
+| M-5 | Medium | **Yopildi** | `owner_only.py:94-98` `chat.type != "private"` -> drop (fail-closed, chat yo'q ham drop); `allowed_updates=["message","callback_query"]` (`main.py`); RUNBOOK `/setjoingroups`; test `test_group_chat_update_from_owner_dropped` |
+| M-6 | Medium | **Qisman** -> N-1 | Job bor, binar pinlangan va SHA256 tekshiriladi, `fetch-depth: 0`, `--redact`. Lekin hozirgi HEAD'da yiqiladi |
+| M-7 | Medium | **Yopildi** | `BudgetGuard.reserve` lock ostida check+rezerv, `spent+reserved+estimate > hard_cap` -> blok, har urinish (repair ham) qayta rezerv; `Semaphore(2)`; `SlidingWindowLimiter` 20/daq |
+| L-1 | Low | **Yopildi** | HMAC-SHA256 (alohida hosilaviy kalit) 12 hex, drop log daqiqada 1 ta + `suppressed` |
+| L-2 | Low | **Yopildi** | Xatoda `maybe_billed` (5xx/408/tarmoq) -> konservativ `estimate` yoziladi |
+| L-3 | Low | **Yopildi** | `cache_write_tokens` alohida, `cache_write_multiplier=1.25` (# VERIFY: 1h TTL uchun 2x) |
+| L-4 | Low | **Yopildi** | Router `min(batch_size, spec.max_batch)`; service batch_size ni kirish id soni bilan almashtiradi |
+| L-5 | Low | **Yopildi** | `_id_mismatch`: takror/noma'lum/yetishmagan id -> repair/`InvalidLLMOutput`; kesh hit'da ham tekshiriladi |
+| L-6 | Low | **Yopildi** (Faza 1 uchun) | Kesh kaliti `HMAC(derive_cache_salt(APP_ENCRYPTION_KEY))`, `purge_expired`, `clear()`. `/wipe` handleri yozilganda `clear()` chaqirilishi keyingi sharhda tekshiriladi |
+| L-7 | Low | **Yopildi** (repo darajasida) | `pending_id` 60 bit tasodifiy base32, TTL 15 daq, atomik bir martalik `claim` (`user_id` bilan). Handler keyingi fazada tekshiriladi |
+| L-8 | Low | **Yopildi** | Digest'lar registr bilan mos; Dependabot `docker`, `uv`, `github-actions` |
+| L-9 | Low | **Yopildi** | `/tmp:size=64m,noexec,nosuid,nodev` |
+| I-1 | Info | **Yopildi** | RUNBOOK:24 |
+| I-2 | Info | Ochiq | Gmail fazasi: `EmailItemOut.summary` dan URL olib tashlash |
+| I-3 | Info | Ochiq | `HEALTH_HOST` izohi yo'q (xavf yo'q, compose port ochmaydi) |
+| I-4 | Info | Ochiq | `cryptography` hali tranzitiv; Fernet ishlatilganda aniq pin |
+
+### Yangi topilmalar
+
+**N-1 (Medium). CI `secrets` job hozirgi HEAD'da yiqiladi.** gitleaks 8.30.1 `gcp-api-key` qoidasi `tests/test_logging.py:111` dagi soxta `AIzaSy...` test kalitini topadi (commit `2beec3a`). `.gitleaks.toml` izohi "yolg'on-ijobiy YO'Q" deydi - endi noto'g'ri. Doim qizil gate e'tiborsiz qoldiriladi va haqiqiy sizib chiqishni yashiradi. Tarixda qolgani uchun faqat faylni o'zgartirish yetmaydi. Tuzatish (devops + backend-core): `.gitleaksignore` ga aniq fingerprint `2beec3a86176f512baf8c264b1ad1322c8965103:tests/test_logging.py:gcp-api-key:111` VA testda kalitni runtime'da yig'ish (`"AIza" + "Sy" + "A1b2..."`), shunda keyingi o'zgarishlar yangi topilma bermaydi; yoki `.gitleaks.toml` da `paths=tests/test_logging\.py` + aniq `regexes` allowlist (butun `tests/` emas). Lokal `gitleaks detect` 0 topilma bilan tasdiqlansin.
+
+**N-2 (Low). `httpx2`/`httpcore2` loggerlari clamp qilinmagan.** Anthropic/OpenAI/Gemini SDK'lari `httpx2`/`httpcore2` ishlatadi (`uv.lock`), `_NOISY_LIBS` esa `httpx`/`httpcore` ni clamp qiladi. Prod'da `httpx2` INFO `HTTP Request: POST <url> ...` yozadi (URL'da sir yo'q: Gemini kaliti `x-goog-api-key` header'da, `google/genai/_api_client.py:1337`), dev DEBUG'da `httpcore2` batafsil trace. Tuzatish (backend-core): `_NOISY_LIBS` ga `"httpx2"`, `"httpcore2"` qo'shish + test.
+
+**N-3 (Low). Repair xabari ramkadan TASHQARIDA model chiqishidan olingan matnni qayta yuboradi.** `service.py:265-268` `last_error` ni (`_error_summary` -> `loc` yo'li) delimiter'dan keyin qo'shadi. `extra="forbid"` xatosida `loc` - model o'ylab topgan kalit nomi; injection modelni ko'rsatma matnli kalit chiqarishga undasa, u keyingi so'rovda ishonchli (ramkasiz) qismda keladi. Ta'sir chegaralangan (asbob yo'q, sxema, 1 repair). Tuzatish (llm-engineer): `loc` elementlarini `^[A-Za-z0-9_.\[\]]{1,40}$` ga mos kelmasa `<key>` bilan almashtirish yoki faqat xato turlarini yuborish.
+
+**N-4 (Info).** Kesilgan token prefiksi (masalan `123456789:AAHdqTcvCH...`, <20 belgi) maskalanmaydi. Faqat bot ID + 10 belgi, foydalanib bo'lmaydi; ma'lumot uchun.
+
+**N-5 (Info).** `LLMService.run` `getattr(payload, "sensitive", False)` ga tayanadi, lekin birorta kirish sxemasida `sensitive` maydoni yo'q (faqat testda). Gmail fazasida `EmailItemIn`/`EmailBatchInput` ga majburiy maydon qo'shilib, Gmail adapteri uni to'ldirishi shart.
+
+### Uchinchi tomonlar (o'zgarish)
+Hozircha hech bir feature `LLMClient.run` ni chaqirmaydi (grep bilan tasdiqlandi). Faza 1 jadvali o'z kuchida.
+
+### # VERIFY
+- Anthropic 1h prompt-cache yozish koeffitsienti (2x) - `cache_control` yoqilganda.
+- `is_maybe_billed`: 4xx da haq olinmasligi farazi (provayder hujjati bilan).
+- SECURITY.md 8-bo'lim bandlari ochiq.
+
+### Egalar
+- N-1: devops-engineer (+ backend-core test fayli). N-2: backend-core-engineer. N-3, M-4 qoldig'i, N-5: llm-engineer (Gmail adapteri bilan).

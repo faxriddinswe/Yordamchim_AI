@@ -108,7 +108,7 @@ def test_bot_token_in_url_redacted() -> None:
 
 
 def test_provider_keys_redacted() -> None:
-    gem = "AIzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"  # soxta, ajratuvchisiz
+    gem = "AIza" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"  # soxta, bo'laklardan yig'ilgan (gitleaks)
     for key in (
         gem,
         "sk-ant-api03-abcdEFGH1234ijklMNOP5678",

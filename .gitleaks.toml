@@ -1,6 +1,6 @@
 # gitleaks konfiguratsiyasi (SECURITY.md 4). Standart qoidalar + minimal allowlist.
 # 2026-11-30: git tarixi (4 commit) va ishchi daraxtda yolg'on-ijobiy YO'Q, shuning
-# uchun allowlist bo'sh. Test soxta qiymatlari paydo bo'lsa, FAQAT aniq yo'l yoki
+# uchun allowlist bo'sh; yagona istisno: .gitleaksignore dagi tarixiy soxta test kaliti. Test soxta qiymatlari paydo bo'lsa, FAQAT aniq yo'l yoki
 # aniq qiymat qo'shing (butun tests/ ni emas), sababi bilan.
 title = "yordamchim"
 
